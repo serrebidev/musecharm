@@ -172,8 +172,9 @@ mod platform {
 
     fn start_name_publisher(log: &dyn Fn(String), ble_name: &str) -> Option<BluetoothLEAdvertisementPublisher> {
         let attempts: [(bool, Option<&str>, NameMode, bool, bool); 8] = [
-            (false, None, NameMode::None, true, true),
+            // The GATT provider already advertises the service UUID.
             (false, None, NameMode::None, false, true),
+            (false, None, NameMode::None, true, true),
             (false, Some(ble_name), NameMode::SectionComplete, true, true),
             (false, Some(ble_name), NameMode::SectionComplete, false, true),
             (false, Some(ble_name), NameMode::SectionComplete, false, false),
@@ -189,6 +190,24 @@ mod platform {
         }
         log("[ble] WARNING: no advertisement publisher variant started".into());
         None
+    }
+
+    // Windows can report Aborted with BluetoothError::Success before Started.
+    fn advertising_timed_out(state: Adv, inactive: std::time::Duration) -> bool {
+        !matches!(state, Adv::Started | Adv::StartedWithoutAllAdvertisementData)
+            && inactive.as_secs() >= 15
+    }
+
+    #[test]
+    fn advertising_allows_transient_abort_but_bounds_the_wait() {
+        use std::time::Duration;
+        assert!(!advertising_timed_out(Adv::Aborted, Duration::from_millis(200)));
+        for state in [Adv::Stopped, Adv::Aborted, Adv::Created] {
+            assert!(advertising_timed_out(state, Duration::from_secs(15)));
+        }
+        for state in [Adv::Started, Adv::StartedWithoutAllAdvertisementData] {
+            assert!(!advertising_timed_out(state, Duration::from_secs(16)));
+        }
     }
 
     pub fn run(
@@ -415,6 +434,7 @@ mod platform {
         // gadget kept advertising a completed pairing and Pair could
         // never be run again in the same app run.
         let run_started = std::time::Instant::now();
+        let mut last_active = run_started;
         let mut no_client_hint_sent = false;
         loop {
             std::thread::park_timeout(std::time::Duration::from_millis(200));
@@ -422,22 +442,22 @@ mod platform {
                 break;
             }
             let state = provider.AdvertisementStatus()?;
+            if matches!(state, Adv::Started | Adv::StartedWithoutAllAdvertisementData) {
+                last_active = std::time::Instant::now();
+            } else if advertising_timed_out(state, last_active.elapsed()) {
+                let _ = events.send(BleEvent::Failed(format!(
+                    "Windows could not advertise over Bluetooth for 15 seconds ({state:?}). Check Bluetooth and choose Pair again."
+                )));
+                break;
+            }
             if previous != Some(state) {
                 previous = Some(state);
                 let message = match state {
                     Adv::Started => format!("Pairing as {ble_name} for up to 10 minutes. In Muse, choose Settings, Devices, Add Device. Windows may show the PC name."),
                     Adv::StartedWithoutAllAdvertisementData => format!("Windows omitted some Bluetooth discovery data. Look for {ble_name} or the PC name in Muse."),
-                    Adv::Aborted | Adv::Stopped => {
-                        let _ = events.send(BleEvent::Failed("Windows stopped Bluetooth advertising. Check Bluetooth and choose Pair again.".into()));
-                        break;
-                    }
                     _ => "Waiting for Windows to start Bluetooth advertising.".into(),
                 };
                 let _ = events.send(BleEvent::Status(message));
-            }
-            if state == Adv::Created && run_started.elapsed().as_secs() >= 15 {
-                let _ = events.send(BleEvent::Failed("Bluetooth advertising did not start. Check Bluetooth and choose Pair again.".into()));
-                break;
             }
             if run_started.elapsed().as_secs() >= 600 && provision_finished.lock().unwrap().is_none() {
                 let _ = events.send(BleEvent::Failed("Pairing expired after 10 minutes. Choose Pair to try again.".into()));

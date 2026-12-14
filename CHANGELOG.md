@@ -6,7 +6,8 @@
   field blank to reuse the saved token. Pair still saves a new token too.
 - Closing Settings with Escape or Alt+F4 now lets you reopen it.
 - Pairing reports Windows Bluetooth advertising status, partial discovery
-  data, failed notifications and a missing phone. Pairing ends after
+  data, failed notifications and a missing phone. It allows Windows 15
+  seconds to recover from transient advertising failures. Pairing ends after
   ten minutes. Choose Pair again to retry.
 - Token-only setup now acknowledges success only after Windows saves the
   credentials. It skips Wi-Fi progress and reports storage failures to the
