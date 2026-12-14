@@ -21,6 +21,94 @@ pub enum BleEvent {
     Failed(String),
 }
 
+/// Writes a BLE status line to the log file AND queues it for the
+/// UI, from the producing thread. The file write must not wait for
+/// the UI: `BleEvent::Log` used to reach the file only when the main
+/// window's poll timer drained the channel and called the logger,
+/// so the file record of a pairing depended on the UI loop running
+/// and on which windows were open. In Brandon's 25-minute v0.1.4
+/// test the 2-minute no-phone status reached the Settings output
+/// but never appeared in musecharm.log. The live manager's thread
+/// already logs directly (see live.rs); BLE lines do the same now,
+/// and the UI poll only mirrors the line to the Settings output.
+pub(crate) fn emit_log(events: &Sender<BleEvent>, line: String) {
+    emit_log_with(events, &crate::log_line, line);
+}
+
+fn emit_log_with(events: &Sender<BleEvent>, write: &dyn Fn(&str), line: String) {
+    write(&line);
+    let _ = events.send(BleEvent::Log(line));
+}
+
+/// Same production-side file logging for the user-facing Status and
+/// Failed events (the 2-minute no-phone status is a Status): every
+/// text-carrying BleEvent is written to musecharm.log by the thread
+/// that produced it, never left to the UI poll.
+pub(crate) fn emit_status(events: &Sender<BleEvent>, line: String) {
+    emit_status_with(events, &crate::log_line, line);
+}
+
+fn emit_status_with(events: &Sender<BleEvent>, write: &dyn Fn(&str), line: String) {
+    write(&line);
+    let _ = events.send(BleEvent::Status(line));
+}
+
+pub(crate) fn emit_failed(events: &Sender<BleEvent>, line: String) {
+    emit_failed_with(events, &crate::log_line, line);
+}
+
+fn emit_failed_with(events: &Sender<BleEvent>, write: &dyn Fn(&str), line: String) {
+    write(&line);
+    let _ = events.send(BleEvent::Failed(line));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    /// Regression test for the v0.1.4 missing-log-line bug: the
+    /// production path itself must write the file line, not leave it
+    /// to whichever UI code later drains the event channel.
+    #[test]
+    fn emit_log_writes_file_line_and_notifies_ui() {
+        let (tx, rx) = channel();
+        let written = std::cell::RefCell::new(Vec::new());
+        emit_log_with(
+            &tx,
+            &|line| written.borrow_mut().push(line.to_string()),
+            "[ble] test line".to_string(),
+        );
+        assert_eq!(written.borrow().as_slice(), ["[ble] test line"]);
+        match rx.try_recv() {
+            Ok(BleEvent::Log(line)) => assert_eq!(line, "[ble] test line"),
+            other => panic!("expected a Log event, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn emit_status_and_failed_write_file_line_and_notify_ui() {
+        let (tx, rx) = channel();
+        let written = std::cell::RefCell::new(Vec::new());
+        let record = |line: &str| written.borrow_mut().push(line.to_string());
+        emit_status_with(&tx, &record, "status line".to_string());
+        emit_failed_with(&tx, &record, "failed line".to_string());
+        assert_eq!(written.borrow().as_slice(), ["status line", "failed line"]);
+        assert!(matches!(rx.try_recv(), Ok(BleEvent::Status(_))));
+        assert!(matches!(rx.try_recv(), Ok(BleEvent::Failed(_))));
+    }
+
+    #[test]
+    fn emit_log_reaches_channel_with_real_logger() {
+        // crate::log_line is a no-op when no log path is available
+        // (e.g. LOCALAPPDATA unset in CI), so this is safe anywhere;
+        // the event must still be delivered for the UI mirror.
+        let (tx, rx) = channel();
+        emit_log(&tx, "[ble] test line".to_string());
+        assert!(matches!(rx.try_recv(), Ok(BleEvent::Log(_))));
+    }
+}
+
 pub struct BlePairing {
     thread: std::thread::JoinHandle<()>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -55,7 +143,7 @@ pub fn start_pairing(sdk_token: String, events: Sender<BleEvent>) -> Result<BleP
         .name("musecharm-ble".to_string())
         .spawn(move || {
             if let Err(e) = platform::run(sdk_token, events.clone(), thread_stop) {
-                let _ = events.send(BleEvent::Failed(format!("BLE pairing failed: {e}")));
+                emit_failed(&events, format!("BLE pairing failed: {e}"));
             }
         })
         .map_err(|e| e.to_string())?;
@@ -217,7 +305,7 @@ mod platform {
     ) -> windows::core::Result<()> {
         let log_events = events.clone();
         let log = move |line: String| {
-            let _ = log_events.send(BleEvent::Log(line));
+            super::emit_log(&log_events, line);
         };
         let mac = load_or_create_mac();
         let suffix = mac.replace(':', "")[6..].to_string();
@@ -233,7 +321,7 @@ mod platform {
             adapter.IsPeripheralRoleSupported()?
         ));
         if !adapter.IsLowEnergySupported()? || !adapter.IsPeripheralRoleSupported()? {
-            let _ = events.send(BleEvent::Failed("This Bluetooth adapter cannot advertise BLE peripherals.".into()));
+            super::emit_failed(&events, "This Bluetooth adapter cannot advertise BLE peripherals.".into());
             return Ok(());
         }
         let radio: Radio = pollster::block_on(adapter.GetRadioAsync()?)?;
@@ -243,12 +331,12 @@ mod platform {
         }
 
         if radio.State()? != RadioState::On {
-            let _ = events.send(BleEvent::Failed("Turn on Bluetooth in Windows, then choose Pair again.".into()));
+            super::emit_failed(&events, "Turn on Bluetooth in Windows, then choose Pair again.".into());
             return Ok(());
         }
         let result = pollster::block_on(GattServiceProvider::CreateAsync(SERVICE_GUID)?)?;
         if result.Error()? != BluetoothError::Success {
-            let _ = events.send(BleEvent::Failed(format!("Could not create the Bluetooth service: {:?}", result.Error()?)));
+            super::emit_failed(&events, format!("Could not create the Bluetooth service: {:?}", result.Error()?));
             return Ok(());
         }
         let provider = result.ServiceProvider()?;
@@ -287,10 +375,13 @@ mod platform {
                 let buffer = match buffer_from_bytes(&packet) {
                     Ok(buffer) => buffer,
                     Err(e) => {
-                        let _ = tx_log_events.send(BleEvent::Log(format!(
-                            "[ble] TX packet dropped ({} bytes): buffer creation failed: {e}",
-                            packet.len()
-                        )));
+                        super::emit_log(
+                            &tx_log_events,
+                            format!(
+                                "[ble] TX packet dropped ({} bytes): buffer creation failed: {e}",
+                                packet.len()
+                            ),
+                        );
                         continue;
                     }
                 };
@@ -298,30 +389,32 @@ mod platform {
                     Ok(op) => match pollster::block_on(op) {
                         Ok(results) => {
                             if !results.into_iter().any(|r| matches!(r.Status(), Ok(GattCommunicationStatus::Success))) {
-                                let _ = tx_log_events.send(BleEvent::Status(
+                                super::emit_status(
+                                    &tx_log_events,
                                     "No phone received the Bluetooth notification. Retry pairing.".into(),
-                                ));
+                                );
                                 continue;
                             }
                             sent_count += 1;
                             if sent_count == 1 {
-                                let _ = tx_log_events.send(BleEvent::Log(
+                                super::emit_log(
+                                    &tx_log_events,
                                     "[ble] TX notify working (first packet delivered)".into(),
-                                ));
+                                );
                             }
                         }
                         Err(e) => {
-                            let _ = tx_log_events.send(BleEvent::Log(format!(
-                                "[ble] TX notify failed ({} bytes): {e}",
-                                packet.len()
-                            )));
+                            super::emit_log(
+                                &tx_log_events,
+                                format!("[ble] TX notify failed ({} bytes): {e}", packet.len()),
+                            );
                         }
                     },
                     Err(e) => {
-                        let _ = tx_log_events.send(BleEvent::Log(format!(
-                            "[ble] TX notify could not start ({} bytes): {e}",
-                            packet.len()
-                        )));
+                        super::emit_log(
+                            &tx_log_events,
+                            format!("[ble] TX notify could not start ({} bytes): {e}", packet.len()),
+                        );
                     }
                 }
             }
@@ -362,11 +455,15 @@ mod platform {
                     &credentials.refresh_token,
                     &credentials.preferred_vm_id,
                 );
-                let event = match &stored {
-                    Ok(()) => BleEvent::Provisioned,
-                    Err(e) => BleEvent::Failed(format!("Could not save device tokens: {e}")),
-                };
-                let _ = provision_events.send(event);
+                match &stored {
+                    Ok(()) => {
+                        let _ = provision_events.send(BleEvent::Provisioned);
+                    }
+                    Err(e) => super::emit_failed(
+                        &provision_events,
+                        format!("Could not save device tokens: {e}"),
+                    ),
+                }
                 *provision_finished_cb.lock().unwrap() = Some(std::time::Instant::now());
                 stored.is_ok()
             }),
@@ -445,9 +542,12 @@ mod platform {
             if matches!(state, Adv::Started | Adv::StartedWithoutAllAdvertisementData) {
                 last_active = std::time::Instant::now();
             } else if advertising_timed_out(state, last_active.elapsed()) {
-                let _ = events.send(BleEvent::Failed(format!(
-                    "Windows could not advertise over Bluetooth for 15 seconds ({state:?}). Check Bluetooth and choose Pair again."
-                )));
+                super::emit_failed(
+                    &events,
+                    format!(
+                        "Windows could not advertise over Bluetooth for 15 seconds ({state:?}). Check Bluetooth and choose Pair again."
+                    ),
+                );
                 break;
             }
             if previous != Some(state) {
@@ -457,10 +557,10 @@ mod platform {
                     Adv::StartedWithoutAllAdvertisementData => format!("Windows omitted some Bluetooth discovery data. Look for {ble_name} or the PC name in Muse."),
                     _ => "Waiting for Windows to start Bluetooth advertising.".into(),
                 };
-                let _ = events.send(BleEvent::Status(message));
+                super::emit_status(&events, message);
             }
             if run_started.elapsed().as_secs() >= 600 && provision_finished.lock().unwrap().is_none() {
-                let _ = events.send(BleEvent::Failed("Pairing expired after 10 minutes. Choose Pair to try again.".into()));
+                super::emit_failed(&events, "Pairing expired after 10 minutes. Choose Pair to try again.".into());
                 break;
             }
             // Diagnosability: a window where the phone never reaches
@@ -473,7 +573,7 @@ mod platform {
                 && !saw_client.load(std::sync::atomic::Ordering::Relaxed)
             {
                 no_client_hint_sent = true;
-                let _ = events.send(BleEvent::Status("No phone connected after 2 minutes. Still advertising. In Muse, choose Settings, Devices, Add Device.".into()));
+                super::emit_status(&events, "No phone connected after 2 minutes. Still advertising. In Muse, choose Settings, Devices, Add Device.".into());
             }
             let finished_long_ago = provision_finished
                 .lock()

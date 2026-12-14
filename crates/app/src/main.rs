@@ -213,7 +213,15 @@ impl App {
                     {
                         status.set_label(&escape(line));
                     }
-                    log_line(line);
+                    // No log_line here: ble::emit_log / emit_status /
+                    // emit_failed already wrote the line to the log
+                    // file on the BLE thread when it was produced.
+                    // Logging in this poll (up to v0.1.5) made the
+                    // file record depend on the UI loop running, which
+                    // is how the 2-minute no-phone status reached the
+                    // Settings output but never musecharm.log in
+                    // Brandon's 25-minute test. This arm only mirrors
+                    // the line to the UI.
                     if let Some(out) = &self.settings_pair_output {
                         out.append_text(&format!("{line}\n"));
                     }
