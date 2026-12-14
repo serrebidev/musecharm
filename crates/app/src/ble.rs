@@ -262,7 +262,7 @@ mod platform {
                 };
                 match tx_char.NotifyValueAsync(&buffer) {
                     Ok(op) => match pollster::block_on(op) {
-                        Ok(()) => {
+                        Ok(_results) => {
                             sent_count += 1;
                             if sent_count == 1 {
                                 let _ = tx_log_events.send(BleEvent::Log(
