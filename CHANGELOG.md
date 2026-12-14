@@ -1,5 +1,12 @@
 # MuseCharm Changelog
 
+## 0.1.2
+
+- The app now embeds a proper Windows application manifest (Common
+  Controls v6, PerMonitorV2 DPI awareness, asInvoker), the same
+  shipfitter embedding BlindRadio uses. This removes the wxWidgets
+  startup warning about a missing Common Controls v6 manifest.
+
 ## 0.1.1
 
 - Installer is machine-wide: installs to `C:\Program Files\MuseCharm`

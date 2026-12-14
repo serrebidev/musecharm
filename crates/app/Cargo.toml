@@ -26,6 +26,11 @@ symphonia = { version = "0.5", default-features = false, features = ["mp3"] }
 wxdragon = { version = "0.9.25", default-features = false, features = ["wx-printing", "wx-tango-icons", "wx-extra-image-formats", "wx-regex"] }
 wx-utils = { version = "0.5.3", features = ["shortcuts", "global-hotkeys"] }
 
+[build-dependencies]
+# Like BlindRadio: embeds the Windows application manifest (Common
+# Controls v6, PerMonitorV2 DPI, asInvoker) and version resource.
+shipfitter = { version = "0.2.4", features = ["windows-resources"] }
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Devices_Bluetooth",
