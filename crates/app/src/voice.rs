@@ -50,13 +50,21 @@ pub fn spawn_call(
     stop: Arc<AtomicBool>,
     done: Arc<AtomicBool>,
     access_token: String,
+    preferred_vm_id: String,
     node_id: String,
     settings: CharmSettings,
 ) -> Result<(), String> {
     std::thread::Builder::new()
         .name("musecharm-voice".to_string())
         .spawn(move || {
-            let reason = match run_call(&events, &stop, &access_token, &node_id, &settings) {
+            let reason = match run_call(
+                &events,
+                &stop,
+                &access_token,
+                &preferred_vm_id,
+                &node_id,
+                &settings,
+            ) {
                 Ok(reason) => reason,
                 Err(e) => format!("Voice call failed: {e}"),
             };
@@ -105,6 +113,7 @@ fn run_call(
     events: &Sender<LiveEvent>,
     stop: &Arc<AtomicBool>,
     access_token: &str,
+    preferred_vm_id: &str,
     node_id: &str,
     settings: &CharmSettings,
 ) -> Result<String, String> {
@@ -116,7 +125,7 @@ fn run_call(
     if status == Some(401) {
         return Err("the device token was rejected; pair again from Settings".to_string());
     }
-    let vm = musecharm_session::live::select_vm(&vms, None)
+    let vm = musecharm_session::live::select_vm(&vms, Some(preferred_vm_id))
         .ok_or("no Muse VM is available right now")?;
     let host = musecharm_session::live::noise_host_of(vm);
     let vm_id = musecharm_session::live::vm_session_id(vm);

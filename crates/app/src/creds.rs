@@ -22,6 +22,13 @@ struct StoredTokens {
     /// rotates the pair at about 3 hours of age, as the reference does.
     #[serde(default)]
     stored_unix: u64,
+    /// The VM the phone app was connected to during pairing
+    /// (`provision_v2`'s `preferred_vm_id`), stored with the tokens
+    /// as the reference stores it. The live session prefers this VM.
+    /// Empty when the pairing named none. Older stores lack the
+    /// field and load with it empty.
+    #[serde(default)]
+    preferred_vm_id: String,
 }
 
 /// The stored device token pair, with its storage time.
@@ -29,6 +36,7 @@ pub struct DeviceTokens {
     pub access_token: String,
     pub refresh_token: String,
     pub stored_unix: u64,
+    pub preferred_vm_id: String,
 }
 
 fn now_unix() -> u64 {
@@ -193,11 +201,16 @@ pub fn has_device_tokens() -> bool {
 /// Stores the pair from a completed pairing. Called from the BLE
 /// provision handler; the values are never logged.
 #[cfg(windows)]
-pub fn store_device_tokens(access_token: &str, refresh_token: &str) -> Result<(), String> {
+pub fn store_device_tokens(
+    access_token: &str,
+    refresh_token: &str,
+    preferred_vm_id: &str,
+) -> Result<(), String> {
     let payload = serde_json::to_vec(&StoredTokens {
         access_token: access_token.to_string(),
         refresh_token: refresh_token.to_string(),
         stored_unix: now_unix(),
+        preferred_vm_id: preferred_vm_id.to_string(),
     })
     .map_err(|e| e.to_string())?;
     let encrypted = platform::protect(&payload)?;
@@ -226,6 +239,7 @@ pub fn load_device_tokens() -> Option<DeviceTokens> {
         access_token: stored.access_token,
         refresh_token: stored.refresh_token,
         stored_unix: stored.stored_unix,
+        preferred_vm_id: stored.preferred_vm_id,
     })
 }
 

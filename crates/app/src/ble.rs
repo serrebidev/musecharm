@@ -21,7 +21,19 @@ pub enum BleEvent {
 }
 
 pub struct BlePairing {
-    _thread: std::thread::JoinHandle<()>,
+    thread: std::thread::JoinHandle<()>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl BlePairing {
+    /// Asks the pairing thread to stop advertising and exit. The GATT
+    /// provider and publisher are owned by that thread, so dropping
+    /// them there is what takes the gadget off the air. Safe to call
+    /// more than once, and on a thread that already exited.
+    pub fn stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.thread.thread().unpark();
+    }
 }
 
 #[cfg(not(windows))]
@@ -31,15 +43,17 @@ pub fn start_pairing(_sdk_token: String, _events: Sender<BleEvent>) -> Result<Bl
 
 #[cfg(windows)]
 pub fn start_pairing(sdk_token: String, events: Sender<BleEvent>) -> Result<BlePairing, String> {
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let thread_stop = stop.clone();
     let thread = std::thread::Builder::new()
         .name("musecharm-ble".to_string())
         .spawn(move || {
-            if let Err(e) = platform::run(sdk_token, events.clone()) {
+            if let Err(e) = platform::run(sdk_token, events.clone(), thread_stop) {
                 let _ = events.send(BleEvent::Failed(format!("BLE pairing failed: {e}")));
             }
         })
         .map_err(|e| e.to_string())?;
-    Ok(BlePairing { _thread: thread })
+    Ok(BlePairing { thread, stop })
 }
 
 #[cfg(windows)]
@@ -170,7 +184,11 @@ mod platform {
         None
     }
 
-    pub fn run(sdk_token: String, events: Sender<BleEvent>) -> windows::core::Result<()> {
+    pub fn run(
+        sdk_token: String,
+        events: Sender<BleEvent>,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+    ) -> windows::core::Result<()> {
         let log_events = events.clone();
         let log = move |line: String| {
             let _ = log_events.send(BleEvent::Log(line));
@@ -221,16 +239,49 @@ mod platform {
         let tx_log_events = events.clone();
         std::thread::spawn(move || {
             let mut first = true;
+            let mut sent_count: u64 = 0;
             while let Ok(packet) = tx_receiver.recv() {
                 if !first {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
                 first = false;
-                if let Ok(buffer) = buffer_from_bytes(&packet) {
-                    if let Ok(op) = tx_char.NotifyValueAsync(&buffer) {
-                        if let Err(e) = pollster::block_on(op) {
-                            let _ = tx_log_events.send(BleEvent::Log(format!("[ble] TX notify failed: {e}")));
+                // Every failure here is logged: a silently dropped
+                // notification is a silently failed pairing (this
+                // path previously swallowed buffer and notify errors
+                // whole, leaving no evidence when a phone never
+                // received pairing_ready or the provision statuses).
+                let buffer = match buffer_from_bytes(&packet) {
+                    Ok(buffer) => buffer,
+                    Err(e) => {
+                        let _ = tx_log_events.send(BleEvent::Log(format!(
+                            "[ble] TX packet dropped ({} bytes): buffer creation failed: {e}",
+                            packet.len()
+                        )));
+                        continue;
+                    }
+                };
+                match tx_char.NotifyValueAsync(&buffer) {
+                    Ok(op) => match pollster::block_on(op) {
+                        Ok(()) => {
+                            sent_count += 1;
+                            if sent_count == 1 {
+                                let _ = tx_log_events.send(BleEvent::Log(
+                                    "[ble] TX notify working (first packet delivered)".into(),
+                                ));
+                            }
                         }
+                        Err(e) => {
+                            let _ = tx_log_events.send(BleEvent::Log(format!(
+                                "[ble] TX notify failed ({} bytes): {e}",
+                                packet.len()
+                            )));
+                        }
+                    },
+                    Err(e) => {
+                        let _ = tx_log_events.send(BleEvent::Log(format!(
+                            "[ble] TX notify could not start ({} bytes): {e}",
+                            packet.len()
+                        )));
                     }
                 }
             }
@@ -249,6 +300,14 @@ mod platform {
         session.sdk_token = Some(sdk_token);
 
         let provision_events = events.clone();
+        // When provisioning finished (stored or failed): the run
+        // loop below stops advertising a few seconds later, once the
+        // queued success statuses have had time to reach the phone.
+        // Before this, the thread parked forever and the app could
+        // never pair again in the same run.
+        let provision_finished: Arc<Mutex<Option<std::time::Instant>>> =
+            Arc::new(Mutex::new(None));
+        let provision_finished_cb = provision_finished.clone();
         let controller = Arc::new(Mutex::new(SetupController::new(
             session,
             node_id,
@@ -258,7 +317,11 @@ mod platform {
             }),
             Box::new(log.clone()),
             Box::new(move |credentials| {
-                match creds::store_device_tokens(&credentials.access_token, &credentials.refresh_token) {
+                match creds::store_device_tokens(
+                    &credentials.access_token,
+                    &credentials.refresh_token,
+                    &credentials.preferred_vm_id,
+                ) {
                     Ok(()) => {
                         let _ = provision_events.send(BleEvent::Provisioned);
                     }
@@ -268,6 +331,7 @@ mod platform {
                         )));
                     }
                 }
+                *provision_finished_cb.lock().unwrap() = Some(std::time::Instant::now());
             }),
         )));
 
@@ -313,8 +377,28 @@ mod platform {
 
         let _publisher = start_name_publisher(&log, &ble_name);
         log(format!("[ble] READY: advertising as {ble_name} (Windows may show the PC name instead)"));
+        // Advertise until stopped (BlePairing::stop, called when a
+        // new pairing starts) or until provisioning finished a few
+        // seconds ago (the success statuses need time to flush).
+        // Dropping the provider and publisher on exit stops the
+        // advertising. This loop previously parked forever, so the
+        // gadget kept advertising a completed pairing and Pair could
+        // never be run again in the same app run.
         loop {
-            std::thread::park();
+            std::thread::park_timeout(std::time::Duration::from_millis(200));
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                log("[ble] pairing stopped; advertising ended".into());
+                return Ok(());
+            }
+            let finished_long_ago = provision_finished
+                .lock()
+                .unwrap()
+                .map(|at| at.elapsed() >= std::time::Duration::from_secs(3))
+                .unwrap_or(false);
+            if finished_long_ago {
+                log("[ble] provisioning finished; advertising ended".into());
+                return Ok(());
+            }
         }
     }
 }

@@ -55,13 +55,63 @@ const ID_TRAY_UPDATE: Id = ID_HIGHEST + 105;
 /// Delay before the automatic (daily) update check runs after startup.
 const UPDATE_DELAY: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// Appends a line to the launch log when MUSECHARM_LOG names a file.
-/// Used as headless launch evidence on DeskNasBox; never logs secrets.
-fn log_line(line: &str) {
+/// The log file: `MUSECHARM_LOG` when set, else
+/// `%LOCALAPPDATA%\MuseCharm\musecharm.log`. Logging used to be
+/// env-gated only, so a normal interactive run wrote nothing
+/// anywhere and a failed pairing left zero evidence to audit (that
+/// is exactly what happened with Brandon's first pairing). The log
+/// never contains token values: callers log presence, lengths, and
+/// status text only.
+fn default_log_path() -> Option<std::path::PathBuf> {
     if let Ok(path) = std::env::var("MUSECHARM_LOG") {
-        use std::io::Write as _;
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-            let _ = writeln!(f, "{line}");
+        if !path.is_empty() {
+            return Some(std::path::PathBuf::from(path));
+        }
+    }
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    Some(
+        std::path::PathBuf::from(base)
+            .join("MuseCharm")
+            .join("musecharm.log"),
+    )
+}
+
+/// Appends a line to the log file (see [`default_log_path`]),
+/// rotating once past about 1 MiB to `musecharm.log.old`.
+fn log_line(line: &str) {
+    use std::io::Write as _;
+    let Some(path) = default_log_path() else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if std::fs::metadata(&path).map(|m| m.len() > 1_000_000).unwrap_or(false) {
+        let _ = std::fs::rename(&path, path.with_extension("log.old"));
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = writeln!(f, "[{stamp}] {line}");
+    }
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+
+    #[test]
+    fn default_log_path_uses_localappdata_when_env_unset() {
+        // The env override wins when present; otherwise the path is
+        // the per-user data folder (or None off Windows CI without
+        // LOCALAPPDATA). Either way it must never be empty.
+        if let Some(path) = default_log_path() {
+            assert!(path.file_name().is_some());
+            if std::env::var("MUSECHARM_LOG").is_err() {
+                assert!(path.ends_with("MuseCharm\\musecharm.log") || path.ends_with("MuseCharm/musecharm.log"));
+            }
         }
     }
 }
@@ -164,6 +214,7 @@ impl App {
                     }
                 }
                 BleEvent::Provisioned => {
+                    log_line("pairing provisioned: device tokens stored (DPAPI), starting live session");
                     self.chat.paired = true;
                     self.chat.connected = false;
                     self.chat.shutdown_live();
@@ -625,9 +676,14 @@ fn show_settings(app: &Rc<RefCell<App>>) {
                 return;
             };
             let mut app = a.borrow_mut();
-            if app.ble.is_some() {
-                status_ctrl.set_label("Pairing is already advertising.");
-                return;
+            // Pair always starts a fresh pairing: any previous run
+            // (still advertising, finished, or failed) is stopped
+            // first. Before this, the first Pair press latched for
+            // the whole app run and every later press just said
+            // "already advertising", even after the phone had
+            // disconnected or provisioning had failed.
+            if let Some(old) = app.ble.take() {
+                old.stop();
             }
             let sender = app.ble_sender.clone();
             match ble::start_pairing(sdk_token, sender) {
@@ -679,6 +735,17 @@ fn main() {
                 log_line("selftest: done");
             }
             Err(e) => log_line(&format!("selftest: start_pairing failed: {e}")),
+        }
+        return;
+    }
+    // Headless post-pairing diagnostic: stored-state presence plus a
+    // real connect/register/disconnect when tokens exist. No chat is
+    // sent and tokens are never refreshed or deleted. Lines go to
+    // the log file (and stdout where a console is attached).
+    if std::env::args().any(|a| a == "--diag") {
+        for line in live::diag() {
+            log_line(&format!("diag: {line}"));
+            println!("diag: {line}");
         }
         return;
     }

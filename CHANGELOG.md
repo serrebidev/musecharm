@@ -1,5 +1,34 @@
 # MuseCharm Changelog
 
+## 0.1.3
+
+Post-pairing audit fixes. A first live pairing could appear to
+succeed on the phone while the app ended up with nothing stored and
+no way to see why; these changes fix the proven defects and make
+the next attempt fully observable.
+
+- Pairing can be restarted: pressing Pair now stops any previous
+  pairing run and starts fresh, and the BLE thread stops
+  advertising a few seconds after provisioning finishes or fails.
+  Before, the first Pair press latched for the whole app run, the
+  gadget advertised forever, and later Pair presses only said
+  "already advertising".
+- The app now always keeps a log at
+  `%LOCALAPPDATA%\MuseCharm\musecharm.log` (previously logging
+  only happened when an environment variable was set, so an
+  interactive run left no evidence at all). BLE transmit failures
+  are logged with the packet size instead of being silently
+  dropped, and pairing/session state changes are recorded.
+  Token values are never logged.
+- `provision_v2`'s `preferred_vm_id` is stored with the device
+  tokens (as the SDK reference stores it) and the live session and
+  voice calls now prefer that VM. It was previously dropped, so
+  the app connected to an arbitrary VM instead of the one the
+  phone app was using during pairing.
+- New headless diagnostic: `musecharm.exe --diag` reports the
+  stored pairing state (presence only) and, when tokens exist,
+  exercises connect and registration without sending any chat.
+
 ## 0.1.2
 
 - The app now embeds a proper Windows application manifest (Common

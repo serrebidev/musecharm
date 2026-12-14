@@ -157,6 +157,106 @@ fn send_status(events: &Sender<LiveEvent>, text: impl Into<String>) {
     let _ = events.send(LiveEvent::Status(text.into()));
 }
 
+/// Headless post-pairing diagnostic (`musecharm.exe --diag`): reports
+/// what is stored (presence only, never values), and when device
+/// tokens exist, exercises the real connection path - fetch_vms,
+/// VM selection (honouring the stored preferred VM), Noise connect,
+/// registration - then disconnects. It sends no chat message and
+/// never refreshes or deletes tokens, so it cannot disturb a good
+/// pairing. Added after Brandon's first live pairing produced no
+/// stored tokens and, with logging env-gated off, no evidence.
+pub fn diag() -> Vec<String> {
+    let mut lines = Vec::new();
+    lines.push(format!("identity node_id: {}", node_id()));
+    lines.push(format!("sdk token stored: {}", creds::has_sdk_token()));
+    let Some(tokens) = creds::load_device_tokens() else {
+        lines.push(
+            "device tokens: NONE loadable (missing file or DPAPI unprotect failed); the app is not paired"
+                .to_string(),
+        );
+        return lines;
+    };
+    lines.push(format!(
+        "device tokens: loaded (stored_unix {}, preferred_vm_id {:?})",
+        tokens.stored_unix, tokens.preferred_vm_id
+    ));
+    let (vms, status) = net::fetch_vms(&tokens.access_token);
+    lines.push(format!(
+        "fetch_vms: status {:?}, {} VM(s)",
+        status,
+        vms.len()
+    ));
+    if status == Some(401) {
+        lines.push("fetch_vms rejected the device token (401)".to_string());
+        return lines;
+    }
+    let Some(vm) = musecharm_session::live::select_vm(&vms, Some(tokens.preferred_vm_id.as_str()))
+    else {
+        lines.push("no VM selectable".to_string());
+        return lines;
+    };
+    let host = musecharm_session::live::noise_host_of(vm);
+    let vm_id = musecharm_session::live::vm_session_id(vm);
+    lines.push(format!("selected VM: {vm_id}"));
+    let url = musecharm_session::live::noise_url(&host, &vm_id, None);
+    let ws = match WsTransport::connect(&url, &vm.vm_auth_token) {
+        Ok(ws) => ws,
+        Err(e) => {
+            lines.push(format!("noise connect failed: {e}"));
+            return lines;
+        }
+    };
+    let device = DeviceDescription::new(
+        node_id().as_str(),
+        "MuseCharm",
+        env!("CARGO_PKG_VERSION"),
+    );
+    let (event_tx, _event_rx) = std::sync::mpsc::channel();
+    let mut handler = CharmHandler { events: event_tx, started: Instant::now() };
+    let mut session = match LiveSession::connect(ws, device, true) {
+        Ok(session) => session,
+        Err(e) => {
+            lines.push(format!("session connect/handshake failed: {e}"));
+            return lines;
+        }
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match session.pump(&mut handler, Duration::from_millis(200)) {
+            Ok(Some(SessionEvent::Registered)) => {
+                lines.push(format!(
+                    "registered with Muse (muse_name: {:?})",
+                    session.muse_name
+                ));
+                break;
+            }
+            Ok(Some(SessionEvent::RegisterRejected)) => {
+                lines.push("registration rejected by Muse".to_string());
+                break;
+            }
+            Ok(Some(SessionEvent::Unpaired)) => {
+                lines.push("Muse reported this device unpaired during registration".to_string());
+                break;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                lines.push(format!("session pump failed: {e}"));
+                break;
+            }
+        }
+        if session.is_closed() {
+            lines.push(format!("session closed early (outcome {:?})", session.outcome()));
+            break;
+        }
+        if Instant::now() >= deadline {
+            lines.push("registration timed out after 20 s".to_string());
+            break;
+        }
+    }
+    lines.push("diag done (disconnected; no chat message sent)".to_string());
+    lines
+}
+
 fn run(events: Sender<LiveEvent>, commands: Receiver<LiveCommand>, stop: Arc<AtomicBool>) {
     let mut manager = Manager {
         events,
@@ -197,6 +297,11 @@ const HEALTHY_SESSION_S: u64 = 30;
 
 impl Manager {
     fn run(&mut self) {
+        crate::log_line(&format!(
+            "live manager starting: device tokens present={}, sdk token present={}",
+            creds::has_device_tokens(),
+            creds::has_sdk_token()
+        ));
         let Some(mut tokens) = creds::load_device_tokens() else {
             send_status(
                 &self.events,
@@ -276,7 +381,10 @@ impl Manager {
             }
             token_rejected = false;
 
-            let Some(vm) = musecharm_session::live::select_vm(&vms, None) else {
+            let Some(vm) = musecharm_session::live::select_vm(
+                &vms,
+                Some(tokens.preferred_vm_id.as_str()),
+            ) else {
                 send_status(&self.events, "No Muse VM is available right now. Reconnecting.");
                 if !self.sleep_interruptible(backoff.next_delay()) {
                     return;
@@ -344,7 +452,7 @@ impl Manager {
         let sdk_token = creds::load_sdk_token();
         match net::refresh_device_token(&tokens.refresh_token, node, sdk_token.as_deref()) {
             Ok((access, refresh)) => {
-                if creds::store_device_tokens(&access, &refresh).is_ok() {
+                if creds::store_device_tokens(&access, &refresh, &tokens.preferred_vm_id).is_ok() {
                     tokens.access_token = access;
                     tokens.refresh_token = refresh;
                     tokens.stored_unix = now_unix();
@@ -632,6 +740,7 @@ impl Manager {
                         stop.clone(),
                         done.clone(),
                         tokens.access_token.clone(),
+                        tokens.preferred_vm_id.clone(),
                         node.to_string(),
                         settings.clone(),
                     );

@@ -29,6 +29,28 @@ const PLAINTEXT_STATUSES: [&str; 4] = [
 pub struct ProvisionedCredentials {
     pub access_token: String,
     pub refresh_token: String,
+    /// `provision_v2`'s `preferred_vm_id` when it is a VM id (1 to 64
+    /// printable ASCII characters, no spaces), else empty. The
+    /// reference stores it with the tokens and prefers that VM for
+    /// the live session; dropping it made the app connect to an
+    /// arbitrary VM instead of the one the phone app was using.
+    pub preferred_vm_id: String,
+}
+
+/// `provision_v2`'s `preferred_vm_id` when it is a VM id, else ""
+/// (the reference's `preferred_vm`: a hint, dropped rather than
+/// refusing the setup when malformed).
+fn preferred_vm(value: Option<&Value>) -> String {
+    match value {
+        Some(Value::String(text))
+            if !text.is_empty()
+                && text.len() <= 64
+                && text.bytes().all(|b| (0x21..=0x7e).contains(&b)) =>
+        {
+            text.clone()
+        }
+        _ => String::new(),
+    }
 }
 
 impl std::fmt::Debug for ProvisionedCredentials {
@@ -190,6 +212,7 @@ impl SetupController {
         let credentials = ProvisionedCredentials {
             access_token: text("access_token"),
             refresh_token: text("refresh_token"),
+            preferred_vm_id: preferred_vm(command.get("preferred_vm_id")),
         };
         self.say(format!(
             "[setup] provision_v2 received: access_token len {}, refresh_token len {}, token_type device, wifi fields dropped (token-only, PC already online)",
