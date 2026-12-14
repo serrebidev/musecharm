@@ -202,7 +202,7 @@ mod platform {
         };
         let mac = load_or_create_mac();
         let suffix = mac.replace(':', "")[6..].to_string();
-        let ble_name = format!("MuseGadget{}", suffix.to_uppercase());
+        let ble_name = format!("MuseGadget-{}", suffix.to_uppercase());
         let node_id = format!("gadget-{suffix}");
         let device_id = format!("hatch-link:{mac}");
         log(format!("[ble] identity node_id={node_id} ble_name={ble_name}"));
@@ -338,21 +338,18 @@ mod platform {
             }),
             Box::new(log.clone()),
             Box::new(move |credentials| {
-                match creds::store_device_tokens(
+                let stored = creds::store_device_tokens(
                     &credentials.access_token,
                     &credentials.refresh_token,
                     &credentials.preferred_vm_id,
-                ) {
-                    Ok(()) => {
-                        let _ = provision_events.send(BleEvent::Provisioned);
-                    }
-                    Err(e) => {
-                        let _ = provision_events.send(BleEvent::Failed(format!(
-                            "pairing completed but storing device tokens failed: {e}"
-                        )));
-                    }
-                }
+                );
+                let event = match &stored {
+                    Ok(()) => BleEvent::Provisioned,
+                    Err(e) => BleEvent::Failed(format!("Could not save device tokens: {e}")),
+                };
+                let _ = provision_events.send(event);
                 *provision_finished_cb.lock().unwrap() = Some(std::time::Instant::now());
+                stored.is_ok()
             }),
         )));
 

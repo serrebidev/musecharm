@@ -337,7 +337,7 @@ impl Manager {
         while !self.stop.load(Ordering::Relaxed) {
             // Rotate the token pair when it is due (age) before use.
             if token_age_due(&tokens) {
-                match self.try_refresh(&mut tokens, &node, false) {
+                match self.try_refresh(&mut tokens, &node) {
                     RefreshResult::Rotated => {}
                     RefreshResult::Unpaired => {
                         self.enter_unpaired();
@@ -356,7 +356,7 @@ impl Manager {
             if status == Some(401) {
                 // The API rejected the device token: rotate once, and
                 // do not spin through successful refreshes on repeats.
-                match self.try_refresh(&mut tokens, &node, true) {
+                match self.try_refresh(&mut tokens, &node) {
                     RefreshResult::Rotated => {
                         if token_rejected {
                             backoff.floor = Duration::from_secs(15);
@@ -446,16 +446,22 @@ impl Manager {
         &mut self,
         tokens: &mut creds::DeviceTokens,
         node: &str,
-        force: bool,
     ) -> RefreshResult {
-        let _ = force;
         let sdk_token = creds::load_sdk_token();
         match net::refresh_device_token(&tokens.refresh_token, node, sdk_token.as_deref()) {
             Ok((access, refresh)) => {
-                if creds::store_device_tokens(&access, &refresh, &tokens.preferred_vm_id).is_ok() {
-                    tokens.access_token = access;
-                    tokens.refresh_token = refresh;
-                    tokens.stored_unix = now_unix();
+                // Rotation invalidates the old pair even when the disk write fails.
+                tokens.access_token = access;
+                tokens.refresh_token = refresh;
+                tokens.stored_unix = now_unix();
+                if let Err(e) = creds::store_device_tokens(
+                    &tokens.access_token,
+                    &tokens.refresh_token,
+                    &tokens.preferred_vm_id,
+                ) {
+                    let _ = self.events.send(LiveEvent::Error(format!(
+                        "Could not save renewed device tokens. You may need to pair again after restarting: {e}"
+                    )));
                 }
                 RefreshResult::Rotated
             }

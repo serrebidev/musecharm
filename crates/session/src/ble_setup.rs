@@ -70,7 +70,7 @@ pub struct SetupController {
     plaintext_blocked: bool,
     send: Box<dyn Fn(Vec<u8>) + Send>,
     log: Box<dyn Fn(String) + Send>,
-    on_provision: Box<dyn FnMut(ProvisionedCredentials) + Send>,
+    on_provision: Box<dyn FnMut(ProvisionedCredentials) -> bool + Send>,
     mtu: usize,
 }
 
@@ -81,7 +81,7 @@ impl SetupController {
         version: String,
         send: Box<dyn Fn(Vec<u8>) + Send>,
         log: Box<dyn Fn(String) + Send>,
-        on_provision: Box<dyn FnMut(ProvisionedCredentials) + Send>,
+        on_provision: Box<dyn FnMut(ProvisionedCredentials) -> bool + Send>,
     ) -> Self {
         SetupController {
             pairing,
@@ -219,9 +219,10 @@ impl SetupController {
             credentials.access_token.len(),
             credentials.refresh_token.len()
         ));
-        (self.on_provision)(credentials);
-        self.send_status("wifi_connecting");
-        self.send_status("wifi_connected");
+        if !(self.on_provision)(credentials) {
+            self.send_status("error_storage");
+            return;
+        }
         self.send_status("auth_ok");
         self.say("[setup] setup complete; credentials handed to host for DPAPI storage".into());
     }

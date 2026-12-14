@@ -8,6 +8,11 @@
 - Pairing reports Windows Bluetooth advertising status, partial discovery
   data, failed notifications and a missing phone. Pairing ends after
   ten minutes. Choose Pair again to retry.
+- Token-only setup now acknowledges success only after Windows saves the
+  credentials. It skips Wi-Fi progress and reports storage failures to the
+  phone. The pairing name follows the SDK format, MuseGadget-XXXXXX.
+- Credential writes preserve the old file on failure. If saving renewed
+  credentials fails, the running session keeps the new pair and warns you.
 - Invalid pairing identities no longer cause a crash. Old Bluetooth
   subscriptions are released when pairing ends.
 

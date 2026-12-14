@@ -104,6 +104,15 @@ impl FakePhone {
 
 #[test]
 fn full_pairing_and_provision_flow_hands_credentials_to_host() {
+    provision_flow(true);
+}
+
+#[test]
+fn failed_storage_never_reports_pairing_success() {
+    provision_flow(false);
+}
+
+fn provision_flow(storage_ok: bool) {
     let sent: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
     let provisioned: Arc<Mutex<Vec<ProvisionedCredentials>>> = Arc::new(Mutex::new(Vec::new()));
     let sent_clone = sent.clone();
@@ -122,7 +131,10 @@ fn full_pairing_and_provision_flow_hands_credentials_to_host() {
         "0.1.2".to_string(),
         Box::new(move |packet| sent_clone.lock().unwrap().push(packet)),
         Box::new(|_| {}),
-        Box::new(move |credentials| provisioned_clone.lock().unwrap().push(credentials)),
+        Box::new(move |credentials| {
+            provisioned_clone.lock().unwrap().push(credentials);
+            storage_ok
+        }),
     );
 
     // Mobile key material (deterministic for the test).
@@ -221,7 +233,8 @@ fn full_pairing_and_provision_flow_hands_credentials_to_host() {
     phone.drain(&sent.lock().unwrap());
     sent.lock().unwrap().clear();
 
-    assert_eq!(phone.statuses(), ["pairing_confirmed", "wifi_connecting", "wifi_connected", "auth_ok"]);
+    let expected = if storage_ok { "auth_ok" } else { "error_storage" };
+    assert_eq!(phone.statuses(), ["pairing_confirmed", expected]);
     let stored = provisioned.lock().unwrap();
     assert_eq!(stored.len(), 1, "on_provision must fire exactly once");
     assert_eq!(stored[0].access_token, "access-token-value");
@@ -245,7 +258,10 @@ fn provision_before_confirm_is_refused_and_stores_nothing() {
         "0.1.2".to_string(),
         Box::new(|_| {}),
         Box::new(|_| {}),
-        Box::new(move |credentials| provisioned_clone.lock().unwrap().push(credentials)),
+        Box::new(move |credentials| {
+            provisioned_clone.lock().unwrap().push(credentials);
+            true
+        }),
     );
     // Plaintext provision attempt (no pairing at all): encryption required.
     controller.on_write(

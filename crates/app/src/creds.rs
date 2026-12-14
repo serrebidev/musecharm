@@ -104,6 +104,23 @@ fn read_mac(path: &std::path::Path) -> Option<String> {
 mod identity_tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn failed_replacement_preserves_the_saved_credential() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("musecharm-store-{}", std::process::id()));
+        let path = dir.join("credential.dpapi");
+        write_encrypted(&path, b"first").unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        assert!(write_encrypted(&path, b"second").is_err());
+        drop(lock);
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        write_encrypted(&path, b"second").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
     #[test]
     fn read_mac_accepts_only_a_full_mac() {
         let dir = std::env::temp_dir().join(format!("musecharm-identity-{}", std::process::id()));
@@ -263,6 +280,22 @@ pub fn has_sdk_token() -> bool {
     }
 }
 
+#[cfg(windows)]
+fn write_encrypted(path: &std::path::Path, encrypted: &[u8]) -> std::io::Result<()> {
+    use musecharm_session::pairing::{b64url_encode, random_bytes};
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let temp = path.with_extension(format!("{}.tmp", b64url_encode(&random_bytes(12))));
+    let mut file = std::fs::File::create_new(&temp)?;
+    let result = file.write_all(encrypted).and_then(|()| file.sync_all());
+    drop(file);
+    result.and_then(|()| std::fs::rename(&temp, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(temp);
+    })
+}
+
 /// Stores the SDK token entered in Settings (DPAPI-encrypted).
 /// Refuses anything that is not a complete SDK-format token, so a
 /// truncated paste can never be stored (see [`validate_sdk_token`]).
@@ -271,11 +304,7 @@ pub fn store_sdk_token(token: &str) -> Result<(), String> {
     let token = validate_sdk_token(token)?;
     let encrypted = platform::protect_with(token.as_bytes(), platform::SDK_ENTROPY)?;
     let path = sdk_token_path().ok_or("LOCALAPPDATA not set")?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&path, &encrypted).map_err(|e| e.to_string())?;
-    Ok(())
+    write_encrypted(&path, &encrypted).map_err(|e| e.to_string())
 }
 
 #[cfg(not(windows))]
@@ -328,11 +357,7 @@ pub fn store_device_tokens(
     .map_err(|e| e.to_string())?;
     let encrypted = platform::protect(&payload)?;
     let path = storage_path().ok_or("LOCALAPPDATA not set")?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&path, &encrypted).map_err(|e| e.to_string())?;
-    Ok(())
+    write_encrypted(&path, &encrypted).map_err(|e| e.to_string())
 }
 
 #[cfg(not(windows))]
