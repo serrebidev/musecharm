@@ -31,23 +31,14 @@ use crate::net::{self, ConnectError, WsTransport};
 use crate::settings::CharmSettings;
 use crate::voice;
 
-/// The device identity from BLE pairing: `identity.txt` beside the
-/// exe holds the MAC the pairing module created; the node id derives
-/// from it exactly as in `ble.rs`. Empty when pairing never ran.
+/// The device identity from BLE pairing: the per-user `identity.txt`
+/// (see `creds::identity_path`) holds the MAC the pairing module
+/// created; the node id derives from it exactly as in `ble.rs`.
+/// Empty when pairing never ran.
 pub fn node_id() -> String {
-    let path = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("identity.txt")));
-    let Some(path) = path else {
+    let Some(mac) = creds::read_identity_mac() else {
         return String::new();
     };
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return String::new();
-    };
-    let mac = text.trim().to_lowercase();
-    if mac.len() != 17 {
-        return String::new();
-    }
     let suffix: String = mac.replace(':', "").chars().skip(6).collect();
     format!("gadget-{suffix}")
 }

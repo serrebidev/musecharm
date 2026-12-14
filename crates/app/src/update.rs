@@ -42,6 +42,14 @@ pub fn is_portable() -> bool {
 }
 
 /// The portable zip updates from the archive; an install updates from the installer.
+///
+/// Since 0.1.1 the installer is machine-wide (`PrivilegesRequired=admin`).
+/// ship-shape launches it with `Start-Process` from its hidden helper
+/// script; the Inno setup exe's own admin manifest is what Windows acts
+/// on, so the user gets a UAC prompt and the install proceeds elevated.
+/// If the user declines UAC, nothing is installed and the helper simply
+/// relaunches the existing version: the update fails visibly, never
+/// silently or halfway.
 pub fn install_kind(portable: bool) -> InstallKind {
     if portable {
         InstallKind::Portable

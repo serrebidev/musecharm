@@ -61,6 +61,79 @@ fn sdk_token_path() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(base).join("MuseCharm").join("sdk-token.dpapi"))
 }
 
+/// The BLE pairing identity (the gadget MAC) also lives per-user, in
+/// `%LOCALAPPDATA%\MuseCharm\identity.txt`: a machine-wide install puts
+/// the exe in Program Files, where a standard user cannot write, so
+/// nothing the app persists may sit beside the exe.
+#[cfg(windows)]
+pub fn identity_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    Some(std::path::PathBuf::from(base).join("MuseCharm").join("identity.txt"))
+}
+
+/// The pre-0.1.1 location of the identity file, beside the exe. Read as
+/// a fallback only, so an identity created by a per-user or portable
+/// install survives the move to the per-user location.
+pub fn legacy_identity_path() -> Option<std::path::PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("identity.txt")))
+}
+
+fn read_mac(path: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mac = text.trim().to_lowercase();
+    if mac.len() == 17 {
+        Some(mac)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn read_mac_accepts_only_a_full_mac() {
+        let dir = std::env::temp_dir().join(format!("musecharm-identity-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("identity.txt");
+        std::fs::write(&path, " AA:BB:CC:DD:EE:FF \n").expect("write");
+        assert_eq!(read_mac(&path).as_deref(), Some("aa:bb:cc:dd:ee:ff"));
+        std::fs::write(&path, "not-a-mac").expect("write");
+        assert_eq!(read_mac(&path), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The stored pairing identity MAC, per-user location first, legacy
+/// beside-the-exe location as a fallback.
+pub fn read_identity_mac() -> Option<String> {
+    #[cfg(windows)]
+    {
+        if let Some(path) = identity_path() {
+            if let Some(mac) = read_mac(&path) {
+                return Some(mac);
+            }
+        }
+    }
+    legacy_identity_path().and_then(|path| read_mac(&path))
+}
+
+/// Persists the pairing identity MAC in the per-user location,
+/// creating the folder if needed. Best-effort: pairing can proceed
+/// with an in-memory identity if the write fails.
+#[cfg(windows)]
+pub fn store_identity_mac(mac: &str) {
+    if let Some(path) = identity_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&path, mac);
+    }
+}
+
 /// True when an SDK token has been entered in the app and stored.
 pub fn has_sdk_token() -> bool {
     #[cfg(windows)]

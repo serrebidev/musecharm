@@ -48,7 +48,6 @@ mod platform {
     use crate::creds;
     use musecharm_session::ble_setup::SetupController;
     use musecharm_session::pairing::PairingSession;
-    use std::io::Read as _;
     use std::sync::mpsc::Sender;
     use std::sync::{Arc, Mutex};
     use windows::core::{GUID, HSTRING};
@@ -71,19 +70,13 @@ mod platform {
     const TX_GUID: GUID = GUID::from_u128(0xd75dc4ca_7b2b_4e9c_8f0a_1d2e3f4a5b6c);
 
     fn load_or_create_mac() -> String {
-        let path = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("identity.txt");
-        if let Ok(mut file) = std::fs::File::open(&path) {
-            let mut text = String::new();
-            if file.read_to_string(&mut text).is_ok() {
-                let mac = text.trim().to_lowercase();
-                if mac.len() == 17 {
-                    return mac;
-                }
-            }
+        // The identity lives in the per-user data folder (see
+        // `creds::identity_path`): Program Files is not writable by a
+        // standard user, so nothing may be stored beside the exe. A
+        // legacy beside-the-exe identity is adopted and migrated.
+        if let Some(mac) = creds::read_identity_mac() {
+            creds::store_identity_mac(&mac);
+            return mac;
         }
         let mut octets = musecharm_session::pairing::random_bytes(6);
         octets[0] = (octets[0] & 0xFC) | 0x02; // unicast, locally administered
@@ -92,7 +85,7 @@ mod platform {
             .map(|b| format!("{b:02x}"))
             .collect::<Vec<_>>()
             .join(":");
-        let _ = std::fs::write(&path, &mac);
+        creds::store_identity_mac(&mac);
         mac
     }
 

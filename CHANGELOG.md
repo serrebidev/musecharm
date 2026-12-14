@@ -1,5 +1,19 @@
 # MuseCharm Changelog
 
+## 0.1.1
+
+- Installer is machine-wide: installs to `C:\Program Files\MuseCharm`
+  for all users (admin/UAC required), with the Start menu shortcut in
+  the common Start menu and a machine-wide uninstall entry. The 0.1.0
+  per-user install does not upgrade in place across this scope change:
+  run the 0.1.1 installer once manually; later updates flow through the
+  in-app updater as before (the installer asks for UAC elevation).
+- The BLE pairing identity file moved beside the other per-user data
+  in `%LOCALAPPDATA%\MuseCharm`; a machine-wide install in Program
+  Files is not writable by a standard user. Settings and DPAPI
+  credentials were already per-user and are unchanged; an identity
+  created by 0.1.0 next to the exe is adopted automatically.
+
 ## 0.1.0
 
 First release.
