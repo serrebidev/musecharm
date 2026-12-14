@@ -7,8 +7,7 @@
 //! if this passes, the protocol/persistence path is sound and a live
 //! failure lives in the WinRT transport or the phone's behaviour.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
@@ -104,8 +103,8 @@ impl FakePhone {
 
 #[test]
 fn full_pairing_and_provision_flow_hands_credentials_to_host() {
-    let sent: Rc<RefCell<Vec<Vec<u8>>>> = Rc::new(RefCell::new(Vec::new()));
-    let provisioned: Rc<RefCell<Vec<ProvisionedCredentials>>> = Rc::new(RefCell::new(Vec::new()));
+    let sent: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+    let provisioned: Arc<Mutex<Vec<ProvisionedCredentials>>> = Arc::new(Mutex::new(Vec::new()));
     let sent_clone = sent.clone();
     let provisioned_clone = provisioned.clone();
 
@@ -120,9 +119,9 @@ fn full_pairing_and_provision_flow_hands_credentials_to_host() {
         session,
         "gadget-a1b2c3".to_string(),
         "0.1.2".to_string(),
-        Box::new(move |packet| sent_clone.borrow_mut().push(packet)),
+        Box::new(move |packet| sent_clone.lock().unwrap().push(packet)),
         Box::new(|_| {}),
-        Box::new(move |credentials| provisioned_clone.borrow_mut().push(credentials)),
+        Box::new(move |credentials| provisioned_clone.lock().unwrap().push(credentials)),
     );
 
     // Mobile key material (deterministic for the test).
@@ -145,14 +144,14 @@ fn full_pairing_and_provision_flow_hands_credentials_to_host() {
     // pairing_ready comes back (plaintext JSON, possibly chunked).
     let mut assembler = ChunkAssembler::default();
     let mut ready: Option<Value> = None;
-    for packet in sent.borrow().iter() {
+    for packet in sent.lock().unwrap().iter() {
         if let Some(message) = assembler.feed(packet) {
             ready = Some(serde_json::from_slice(&message).unwrap());
         }
     }
     let ready = ready.expect("pairing_ready received");
     assert_eq!(ready["type"], "pairing_ready");
-    sent.borrow_mut().clear();
+    sent.lock().unwrap().clear();
 
     // Derive the mobile side of the session exactly as the app does.
     let device_pub = b64url_decode(ready["device_pub"].as_str().unwrap()).unwrap();
@@ -187,8 +186,8 @@ fn full_pairing_and_provision_flow_hands_credentials_to_host() {
     // Encrypted client-finished -> pairing_confirmed carrying the SDK token.
     let finished = phone.encrypt("{\"action\":\"pairing_client_finished\"}");
     controller.on_write(serde_json::to_string(&finished).unwrap().as_bytes());
-    phone.drain(&sent.borrow());
-    sent.borrow_mut().clear();
+    phone.drain(&sent.lock().unwrap());
+    sent.lock().unwrap().clear();
     assert_eq!(phone.statuses(), ["pairing_confirmed"]);
     let confirmed = phone.inbox.iter().find(|v| v["status"] == "pairing_confirmed").unwrap();
     assert_eq!(confirmed["sdk_token"].as_str().unwrap(), "mgst_test_token_value");
@@ -218,11 +217,11 @@ fn full_pairing_and_provision_flow_hands_credentials_to_host() {
     for chunk in &chunks {
         controller.on_write(chunk);
     }
-    phone.drain(&sent.borrow());
-    sent.borrow_mut().clear();
+    phone.drain(&sent.lock().unwrap());
+    sent.lock().unwrap().clear();
 
     assert_eq!(phone.statuses(), ["pairing_confirmed", "wifi_connecting", "wifi_connected", "auth_ok"]);
-    let stored = provisioned.borrow();
+    let stored = provisioned.lock().unwrap();
     assert_eq!(stored.len(), 1, "on_provision must fire exactly once");
     assert_eq!(stored[0].access_token, "access-token-value");
     assert_eq!(stored[0].refresh_token, "refresh-token-value");
@@ -231,7 +230,7 @@ fn full_pairing_and_provision_flow_hands_credentials_to_host() {
 
 #[test]
 fn provision_before_confirm_is_refused_and_stores_nothing() {
-    let provisioned: Rc<RefCell<Vec<ProvisionedCredentials>>> = Rc::new(RefCell::new(Vec::new()));
+    let provisioned: Arc<Mutex<Vec<ProvisionedCredentials>>> = Arc::new(Mutex::new(Vec::new()));
     let provisioned_clone = provisioned.clone();
     let session = PairingSession::new(
         "gadget-a1b2c3".to_string(),
@@ -245,11 +244,11 @@ fn provision_before_confirm_is_refused_and_stores_nothing() {
         "0.1.2".to_string(),
         Box::new(|_| {}),
         Box::new(|_| {}),
-        Box::new(move |credentials| provisioned_clone.borrow_mut().push(credentials)),
+        Box::new(move |credentials| provisioned_clone.lock().unwrap().push(credentials)),
     );
     // Plaintext provision attempt (no pairing at all): encryption required.
     controller.on_write(
         br#"{"action":"provision_v2","access_token":"a","refresh_token":"r","token_type":"device"}"#,
     );
-    assert!(provisioned.borrow().is_empty());
+    assert!(provisioned.lock().unwrap().is_empty());
 }
