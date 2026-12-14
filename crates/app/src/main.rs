@@ -655,21 +655,46 @@ fn show_settings(app: &Rc<RefCell<App>>) {
             // Token path: a newly typed token wins (and is stored,
             // DPAPI-encrypted, for next time); otherwise the stored
             // token is used. Brandon enters it once, in the app only.
-            let typed = token_ctrl.get_value().trim().to_string();
-            let sdk_token = if !typed.is_empty() {
-                if !(typed.starts_with("mgst_") && typed.len() > 10) {
-                    status_ctrl.set_label("That does not look like an SDK token (it starts with mgst_).");
-                    token_ctrl.set_focus();
-                    return;
-                }
-                if let Err(e) = creds::store_sdk_token(&typed) {
+            let typed = token_ctrl.get_value();
+            let sdk_token = if !typed.trim().is_empty() {
+                // Full SDK-format validation (48 characters, SDK
+                // character rules): a truncated paste is refused
+                // here with the reason, never stored, never paired
+                // with. Only the length is logged, never the value.
+                let token = match creds::validate_sdk_token(&typed) {
+                    Ok(token) => token,
+                    Err(e) => {
+                        log_line(&format!(
+                            "pair refused: typed SDK token invalid (len {})",
+                            typed.trim().chars().count()
+                        ));
+                        status_ctrl.set_label(&escape(&e));
+                        token_ctrl.set_focus();
+                        return;
+                    }
+                };
+                if let Err(e) = creds::store_sdk_token(&token) {
                     status_ctrl.set_label(&escape(&format!("Could not store the SDK token: {e}")));
                     return;
                 }
                 token_ctrl.clear();
-                typed
+                token
             } else if let Some(stored) = creds::load_sdk_token() {
-                stored
+                // A token stored by an older, laxer build may be a
+                // truncated paste; refuse it the same way rather
+                // than pairing with a token that cannot work.
+                match creds::validate_sdk_token(&stored) {
+                    Ok(token) => token,
+                    Err(e) => {
+                        log_line(&format!(
+                            "pair refused: stored SDK token invalid (len {})",
+                            stored.trim().chars().count()
+                        ));
+                        status_ctrl.set_label(&escape(&e));
+                        token_ctrl.set_focus();
+                        return;
+                    }
+                }
             } else {
                 status_ctrl.set_label("Enter your SDK token first (it starts with mgst_). It is stored encrypted.");
                 token_ctrl.set_focus();
@@ -710,6 +735,14 @@ fn show_settings(app: &Rc<RefCell<App>>) {
     log_line("settings dialog opened");
 }
 
+/// A synthetic SDK-format token for the headless self-tests (dev
+/// only): valid in shape (48 chars, legal final character), not a
+/// real credential. Pairing with it can never complete; it only
+/// proves the advertising path starts.
+fn selftest_token() -> String {
+    format!("mgst_{}A", "s".repeat(42))
+}
+
 fn main() {
     log_line("musecharm process started (pre-wx)");
 
@@ -721,7 +754,7 @@ fn main() {
     // MUSECHARM_SDK_TOKEN (a dummy in tests; only its length is logged).
     if std::env::args().any(|a| a == "--pair-selftest") {
         let token = std::env::var("MUSECHARM_SDK_TOKEN")
-            .unwrap_or_else(|_| "mgst_selftest_dummy".to_string());
+            .unwrap_or_else(|_| selftest_token());
         let (sender, receiver) = channel::<BleEvent>();
         std::thread::spawn(move || {
             while let Ok(event) = receiver.recv() {
@@ -930,7 +963,7 @@ fn main() {
         // advertises the GATT setup service on DeskNasBox.
         if std::env::var("MUSECHARM_SELFTEST").as_deref() == Ok("pair") {
             let token = std::env::var("MUSECHARM_SDK_TOKEN")
-                .unwrap_or_else(|_| "mgst_selftest_dummy".to_string());
+                .unwrap_or_else(|_| selftest_token());
             let mut a = app.borrow_mut();
             let sender = a.ble_sender.clone();
             match ble::start_pairing(token, sender) {

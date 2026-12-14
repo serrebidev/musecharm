@@ -1,5 +1,25 @@
 # MuseCharm Changelog
 
+## 0.1.4
+
+SDK token format validation. A truncated 15-character paste was
+accepted as an SDK token and pairing then failed at the phone with
+no explanation; the app now enforces the SDK's own format.
+
+- The SDK token is validated everywhere it is accepted or used
+  (Settings/Pair, token storage, and the BLE pairing path) against
+  the SDK's exact format: `mgst_` plus 43 base64url characters, 48
+  in total, with the SDK's restricted final character. A bad token
+  is refused with a plain message saying how long what was entered
+  is and that a full SDK token is 48 characters. Surrounding
+  whitespace from a paste is trimmed. A truncated token stored by
+  an older version is refused the same way instead of being paired
+  with. Only token lengths are ever logged, never values.
+- Pairing diagnosability: if no phone has connected two minutes
+  after advertising starts, the pairing log and status say so
+  plainly ("no phone connected yet; still advertising") instead of
+  ending in silence at READY.
+
 ## 0.1.3
 
 Post-pairing audit fixes. A first live pairing could appear to

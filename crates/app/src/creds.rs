@@ -142,6 +142,109 @@ pub fn store_identity_mac(mac: &str) {
     }
 }
 
+/// Total length of a genuine SDK token (`mgst_` + 43 characters).
+pub const SDK_TOKEN_LENGTH: usize = 48;
+
+/// Legal final characters of an SDK token: the SDK's own validation
+/// (`web-flasher/sdk-token.js`) is the regex
+/// `^mgst_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$` - the token is the
+/// base64url encoding of 32 bytes, so the last character only ever
+/// takes these values.
+const SDK_TOKEN_FINAL_CHARS: &str = "AEIMQUYcgkosw048";
+
+/// Validates an SDK token against the SDK's own format and returns
+/// the trimmed token. Surrounding whitespace from a paste is trimmed;
+/// anything else that does not match exactly is rejected with a
+/// plain-language reason (never containing the token itself). This
+/// exists because a 15-character truncated paste was accepted by the
+/// old prefix-plus-length check and pairing then failed silently at
+/// the phone: a full SDK token is 48 characters.
+pub fn validate_sdk_token(raw: &str) -> Result<String, String> {
+    let token = raw.trim();
+    let count = token.chars().count();
+    if count != SDK_TOKEN_LENGTH {
+        return Err(format!(
+            "SDK token looks incomplete: it is {count} characters; a full SDK token is {SDK_TOKEN_LENGTH}. \
+             Re-copy it from gadgets.muse.ai, Settings, SDK tokens."
+        ));
+    }
+    if !token.starts_with("mgst_") {
+        return Err(
+            "That does not look like an SDK token: it must start with mgst_. \
+             Re-copy it from gadgets.muse.ai, Settings, SDK tokens."
+                .to_string(),
+        );
+    }
+    let body = &token["mgst_".len()..];
+    if !body
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(
+            "That does not look like an SDK token: it contains characters an SDK token never has. \
+             Re-copy it from gadgets.muse.ai, Settings, SDK tokens."
+                .to_string(),
+        );
+    }
+    let final_char = token.chars().last().unwrap_or_default();
+    if !SDK_TOKEN_FINAL_CHARS.contains(final_char) {
+        return Err(
+            "That does not look like a complete SDK token: its last character cannot end one. \
+             Re-copy it from gadgets.muse.ai, Settings, SDK tokens."
+                .to_string(),
+        );
+    }
+    Ok(token.to_string())
+}
+
+#[cfg(test)]
+mod sdk_token_tests {
+    use super::validate_sdk_token;
+
+    /// A synthetic token matching the SDK pattern exactly:
+    /// `mgst_` + 42 base64url characters + a legal final character.
+    fn synthetic_valid() -> String {
+        format!("mgst_{}A", "a".repeat(42))
+    }
+
+    #[test]
+    fn valid_48_char_token_accepted() {
+        let token = synthetic_valid();
+        assert_eq!(token.chars().count(), 48);
+        assert_eq!(validate_sdk_token(&token).unwrap(), token);
+    }
+
+    #[test]
+    fn truncated_15_char_token_rejected() {
+        let err = validate_sdk_token("mgst_abc1234567").unwrap_err();
+        assert!(err.contains("15 characters"), "unexpected message: {err}");
+        assert!(err.contains("48"), "unexpected message: {err}");
+    }
+
+    #[test]
+    fn wrong_prefix_rejected() {
+        let token = format!("xxxx_{}", "a".repeat(43));
+        assert_eq!(token.chars().count(), 48);
+        assert!(validate_sdk_token(&token).is_err());
+    }
+
+    #[test]
+    fn bad_final_char_rejected() {
+        // 'B' is a legal base64url character but can never end an SDK
+        // token (it is not in AEIMQUYcgkosw048).
+        let token = format!("mgst_{}B", "a".repeat(42));
+        assert_eq!(token.chars().count(), 48);
+        assert!(validate_sdk_token(&token).is_err());
+    }
+
+    #[test]
+    fn whitespace_trimmed_valid_accepted() {
+        let token = synthetic_valid();
+        let pasted = format!("  {token}\r\n");
+        assert_eq!(validate_sdk_token(&pasted).unwrap(), token);
+    }
+}
+
 /// True when an SDK token has been entered in the app and stored.
 pub fn has_sdk_token() -> bool {
     #[cfg(windows)]
@@ -155,8 +258,11 @@ pub fn has_sdk_token() -> bool {
 }
 
 /// Stores the SDK token entered in Settings (DPAPI-encrypted).
+/// Refuses anything that is not a complete SDK-format token, so a
+/// truncated paste can never be stored (see [`validate_sdk_token`]).
 #[cfg(windows)]
 pub fn store_sdk_token(token: &str) -> Result<(), String> {
+    let token = validate_sdk_token(token)?;
     let encrypted = platform::protect_with(token.as_bytes(), platform::SDK_ENTROPY)?;
     let path = sdk_token_path().ok_or("LOCALAPPDATA not set")?;
     if let Some(dir) = path.parent() {
@@ -167,7 +273,8 @@ pub fn store_sdk_token(token: &str) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub fn store_sdk_token(_token: &str) -> Result<(), String> {
+pub fn store_sdk_token(token: &str) -> Result<(), String> {
+    validate_sdk_token(token)?;
     Err("credential storage is Windows-only".to_string())
 }
 

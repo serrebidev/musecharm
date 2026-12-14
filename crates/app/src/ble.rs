@@ -43,6 +43,11 @@ pub fn start_pairing(_sdk_token: String, _events: Sender<BleEvent>) -> Result<Bl
 
 #[cfg(windows)]
 pub fn start_pairing(sdk_token: String, events: Sender<BleEvent>) -> Result<BlePairing, String> {
+    // Last line of defence: never start a pairing with a token that
+    // is not a complete SDK-format token (see
+    // `creds::validate_sdk_token`). The Settings dialog validates
+    // first and shows the reason; this returns the same reason.
+    let sdk_token = crate::creds::validate_sdk_token(&sdk_token)?;
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let thread_stop = stop.clone();
     let thread = std::thread::Builder::new()
@@ -296,7 +301,7 @@ mod platform {
         // The SDK token comes only from the Settings dialog (typed
         // there or loaded from its DPAPI store by the dialog); here it
         // is memory-only and carried in pairing_confirmed.
-        log(format!("[ble] SDK token supplied from Settings (len {})", sdk_token.len()));
+        log(format!("[ble] SDK token supplied from Settings (len {}, format valid)", sdk_token.len()));
         session.sdk_token = Some(sdk_token);
 
         let provision_events = events.clone();
@@ -335,9 +340,18 @@ mod platform {
             }),
         )));
 
+        // Set when any phone actually reaches us (subscribes to TX
+        // or writes to RX): the run loop uses it to report a pairing
+        // window where no phone connected at all, which previously
+        // ended in silence and was indistinguishable from a
+        // mid-pairing failure.
+        let saw_client = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
         let write_controller = controller.clone();
+        let write_saw_client = saw_client.clone();
         rx.WriteRequested(&TypedEventHandler::<GattLocalCharacteristic, GattWriteRequestedEventArgs>::new(
             move |_sender, args| {
+                write_saw_client.store(true, std::sync::atomic::Ordering::Relaxed);
                 let args = args.as_ref().expect("write args");
                 let deferral = args.GetDeferral()?;
                 let request = pollster::block_on(args.GetRequestAsync()?)?;
@@ -356,12 +370,16 @@ mod platform {
         ))?;
 
         let sub_controller = controller.clone();
+        let sub_saw_client = saw_client.clone();
         tx.SubscribedClientsChanged(&TypedEventHandler::<GattLocalCharacteristic, windows::core::IInspectable>::new(
             move |sender, _args| {
                 let count = sender
                     .as_ref()
                     .map(|s| s.SubscribedClients().map(|v| v.Size().unwrap_or(0)).unwrap_or(0))
                     .unwrap_or(0);
+                if count > 0 {
+                    sub_saw_client.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 if count == 0 {
                     sub_controller.lock().unwrap().on_disconnect();
                 }
@@ -384,11 +402,25 @@ mod platform {
         // advertising. This loop previously parked forever, so the
         // gadget kept advertising a completed pairing and Pair could
         // never be run again in the same app run.
+        let run_started = std::time::Instant::now();
+        let mut no_client_hint_sent = false;
         loop {
             std::thread::park_timeout(std::time::Duration::from_millis(200));
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
                 log("[ble] pairing stopped; advertising ended".into());
                 return Ok(());
+            }
+            // Diagnosability: a window where the phone never reaches
+            // us must not end in silence (Brandon's v0.1.3 retest log
+            // stopped at READY with no way to tell discovery failure
+            // from protocol failure). Advertising continues; this
+            // line is a status, not a timeout.
+            if !no_client_hint_sent
+                && run_started.elapsed() >= std::time::Duration::from_secs(120)
+                && !saw_client.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                no_client_hint_sent = true;
+                log("[ble] no phone connected yet after 2 minutes; still advertising (in the Muse phone app: Settings, Devices, Add Device)".into());
             }
             let finished_long_ago = provision_finished
                 .lock()
