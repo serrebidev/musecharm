@@ -207,8 +207,13 @@ impl App {
         }
         while let Ok(event) = self.ble_events.try_recv() {
             match event {
-                BleEvent::Log(line) => {
-                    log_line(&line);
+                BleEvent::Status(ref line) | BleEvent::Failed(ref line) | BleEvent::Log(ref line) => {
+                    if !matches!(event, BleEvent::Log(_))
+                        && let Some(status) = &self.settings_status
+                    {
+                        status.set_label(&escape(line));
+                    }
+                    log_line(line);
                     if let Some(out) = &self.settings_pair_output {
                         out.append_text(&format!("{line}\n"));
                     }
@@ -227,15 +232,6 @@ impl App {
                     }
                     if let Some(status) = &self.settings_status {
                         status.set_label("Paired. Device tokens stored.");
-                    }
-                }
-                BleEvent::Failed(line) => {
-                    log_line(&line);
-                    if let Some(out) = &self.settings_pair_output {
-                        out.append_text(&format!("{line}\n"));
-                    }
-                    if let Some(status) = &self.settings_status {
-                        status.set_label(&escape(&line));
                     }
                 }
             }
@@ -575,7 +571,7 @@ fn show_settings(app: &Rc<RefCell<App>>) {
     let save = Button::builder(&panel).with_label("Sa&ve settings").build();
     let status_label = StaticText::builder(&panel).with_label("Pairing &status:").build();
     let pair_status = StaticText::builder(&panel)
-        .with_label("Not pairing. Enter your SDK token and choose Pair.")
+        .with_label("Choose Pair to use the saved SDK token, or enter a new one first.")
         .build();
     pair_status.set_name("Pairing status");
     let output_label = StaticText::builder(&panel).with_label("Pairing &log:").build();
@@ -618,6 +614,16 @@ fn show_settings(app: &Rc<RefCell<App>>) {
     {
         let status_ctrl = pair_status;
         save.on_click(move |_| {
+            let typed = token.get_value();
+            if !typed.trim().is_empty() {
+                if let Err(e) = creds::store_sdk_token(&typed) {
+                    status_ctrl.set_label(&escape(&format!("Could not save SDK token: {e}")));
+                    token.set_focus();
+                    return;
+                }
+                token.clear();
+                stored.set_label("SDK token stored encrypted. Leave the token field blank to use it.");
+            }
             let updated = settings::CharmSettings {
                 chat_name: chat_name.get_value().trim().to_string(),
                 session_id: session_id.get_value().trim().to_string(),
@@ -678,6 +684,7 @@ fn show_settings(app: &Rc<RefCell<App>>) {
                     return;
                 }
                 token_ctrl.clear();
+                stored.set_label("SDK token stored encrypted. Leave the token field blank to use it.");
                 token
             } else if let Some(stored) = creds::load_sdk_token() {
                 // A token stored by an older, laxer build may be a
@@ -720,19 +727,15 @@ fn show_settings(app: &Rc<RefCell<App>>) {
             }
         });
     }
-    {
-        let a = app.clone();
-        close.on_click(move |_| {
-            let mut app = a.borrow_mut();
-            app.settings_status = None;
-            app.settings_pair_output = None;
-            drop(app);
-            dialog.destroy();
-        });
-    }
-    dialog.show(true);
+    close.on_click(move |_| dialog.end_modal(0));
     token.set_focus();
     log_line("settings dialog opened");
+    dialog.show_modal();
+    let mut app = app.borrow_mut();
+    app.settings_status = None;
+    app.settings_pair_output = None;
+    drop(app);
+    dialog.destroy();
 }
 
 /// A synthetic SDK-format token for the headless self-tests (dev

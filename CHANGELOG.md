@@ -1,5 +1,16 @@
 # MuseCharm Changelog
 
+## 0.1.5
+
+- Save settings now validates and encrypts a new SDK token. Leave the
+  field blank to reuse the saved token. Pair still saves a new token too.
+- Closing Settings with Escape or Alt+F4 now lets you reopen it.
+- Pairing reports Windows Bluetooth advertising status, partial discovery
+  data, failed notifications and a missing phone. Pairing ends after
+  ten minutes. Choose Pair again to retry.
+- Invalid pairing identities no longer cause a crash. Old Bluetooth
+  subscriptions are released when pairing ends.
+
 ## 0.1.4
 
 SDK token format validation. A truncated 15-character paste was

@@ -68,7 +68,7 @@ impl ChatService {
         } else if self.paired {
             "Paired, not connected.".to_string()
         } else {
-            "Not paired. Open Settings, enter your SDK token, and choose Pair.".to_string()
+            "Not paired. Open Settings, enter an SDK token if needed, and choose Pair.".to_string()
         }
     }
 

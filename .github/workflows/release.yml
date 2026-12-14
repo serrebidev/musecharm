@@ -35,7 +35,6 @@ jobs:
 
   windows:
     name: Windows assets
-    needs: gate
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -63,7 +62,13 @@ jobs:
       - name: Build the Windows assets
         env:
           MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
-        run: cargo xtask dist-windows
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\msvcp140.dll" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$crt) { throw "Missing x64 VC++ runtime" }
+          $env:VC_REDIST_DIR = $crt.DirectoryName
+          cargo run --locked -p xtask --no-default-features -- dist-windows
 
       - name: Upload signed packages
         uses: actions/upload-artifact@v7.0.2
@@ -109,7 +114,8 @@ jobs:
             minisign -Vm "artifacts/$wanted" -p crates/app/assets/minisign.pub
           done
           (cd artifacts && sha256sum $names > SHA256SUMS)
-          cargo xtask sign artifacts/SHA256SUMS
+          cargo run --locked -p xtask --no-default-features -- sign artifacts/SHA256SUMS
+          minisign -Vm artifacts/SHA256SUMS -p crates/app/assets/minisign.pub
           python3 - "$VERSION" <<'PY'
           import os, sys
           head = f"## {sys.argv[1]}"

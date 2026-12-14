@@ -91,7 +91,9 @@ pub fn legacy_identity_path() -> Option<std::path::PathBuf> {
 fn read_mac(path: &std::path::Path) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     let mac = text.trim().to_lowercase();
-    if mac.len() == 17 {
+    if mac.len() == 17 && mac.split(':').all(|part| {
+        part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit())
+    }) {
         Some(mac)
     } else {
         None
@@ -109,6 +111,10 @@ mod identity_tests {
         let path = dir.join("identity.txt");
         std::fs::write(&path, " AA:BB:CC:DD:EE:FF \n").expect("write");
         assert_eq!(read_mac(&path).as_deref(), Some("aa:bb:cc:dd:ee:ff"));
+        for invalid in [":::::::::::::::::", "aa:bb:cc:dd:ee:zz", "aaaaaé1234567890"] {
+            std::fs::write(&path, invalid).expect("write");
+            assert_eq!(read_mac(&path), None);
+        }
         std::fs::write(&path, "not-a-mac").expect("write");
         assert_eq!(read_mac(&path), None);
         let _ = std::fs::remove_dir_all(&dir);
@@ -249,7 +255,7 @@ mod sdk_token_tests {
 pub fn has_sdk_token() -> bool {
     #[cfg(windows)]
     {
-        sdk_token_path().map(|p| p.exists()).unwrap_or(false)
+        load_sdk_token().is_some_and(|token| validate_sdk_token(&token).is_ok())
     }
     #[cfg(not(windows))]
     {
@@ -297,7 +303,7 @@ pub fn load_sdk_token() -> Option<String> {
 pub fn has_device_tokens() -> bool {
     #[cfg(windows)]
     {
-        storage_path().map(|p| p.exists()).unwrap_or(false)
+        load_device_tokens().is_some()
     }
     #[cfg(not(windows))]
     {

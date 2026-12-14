@@ -305,7 +305,7 @@ impl Manager {
         let Some(mut tokens) = creds::load_device_tokens() else {
             send_status(
                 &self.events,
-                "Not paired. Open Settings, enter your SDK token, and choose Pair.",
+                "Not paired. Open Settings, enter an SDK token if needed, and choose Pair.",
             );
             let _ = self.events.send(LiveEvent::Paired(false));
             // Idle until shutdown; pairing restarts the manager.

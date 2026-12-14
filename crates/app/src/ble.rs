@@ -14,6 +14,7 @@ pub enum BleEvent {
     /// A human-readable status line (no secrets; the session crate only
     /// ever logs token lengths).
     Log(String),
+    Status(String),
     /// Pairing finished and the device tokens were stored with DPAPI.
     Provisioned,
     /// Pairing could not start or failed.
@@ -75,6 +76,7 @@ mod platform {
         BluetoothLEManufacturerData,
     };
     use windows::Devices::Bluetooth::GenericAttributeProfile::{
+        GattCommunicationStatus, GattServiceProviderAdvertisementStatus as Adv,
         GattCharacteristicProperties, GattLocalCharacteristic, GattLocalCharacteristicParameters,
         GattProtectionLevel, GattServiceProvider, GattServiceProviderAdvertisingParameters,
         GattWriteOption, GattWriteRequestedEventArgs,
@@ -163,7 +165,7 @@ mod platform {
         }
         publisher.Start()?;
         log(format!(
-            "[ble] advertisement publisher started (extended={extended} name={name:?} uuid={with_uuid} manufacturer={with_manuf})"
+            "[ble] advertisement publisher requested (extended={extended} name={name:?} uuid={with_uuid} manufacturer={with_manuf})"
         ));
         Ok(publisher)
     }
@@ -211,15 +213,23 @@ mod platform {
             adapter.IsLowEnergySupported()?,
             adapter.IsPeripheralRoleSupported()?
         ));
+        if !adapter.IsLowEnergySupported()? || !adapter.IsPeripheralRoleSupported()? {
+            let _ = events.send(BleEvent::Failed("This Bluetooth adapter cannot advertise BLE peripherals.".into()));
+            return Ok(());
+        }
         let radio: Radio = pollster::block_on(adapter.GetRadioAsync()?)?;
         if radio.State()? != RadioState::On {
             let status = pollster::block_on(radio.SetStateAsync(RadioState::On)?)?;
             log(format!("[ble] radio SetStateAsync(On) -> {status:?}"));
         }
 
+        if radio.State()? != RadioState::On {
+            let _ = events.send(BleEvent::Failed("Turn on Bluetooth in Windows, then choose Pair again.".into()));
+            return Ok(());
+        }
         let result = pollster::block_on(GattServiceProvider::CreateAsync(SERVICE_GUID)?)?;
         if result.Error()? != BluetoothError::Success {
-            log(format!("[ble] FATAL: GattServiceProvider::CreateAsync error {:?}", result.Error()?));
+            let _ = events.send(BleEvent::Failed(format!("Could not create the Bluetooth service: {:?}", result.Error()?)));
             return Ok(());
         }
         let provider = result.ServiceProvider()?;
@@ -267,7 +277,13 @@ mod platform {
                 };
                 match tx_char.NotifyValueAsync(&buffer) {
                     Ok(op) => match pollster::block_on(op) {
-                        Ok(_results) => {
+                        Ok(results) => {
+                            if !results.into_iter().any(|r| matches!(r.Status(), Ok(GattCommunicationStatus::Success))) {
+                                let _ = tx_log_events.send(BleEvent::Status(
+                                    "No phone received the Bluetooth notification. Retry pairing.".into(),
+                                ));
+                                continue;
+                            }
                             sent_count += 1;
                             if sent_count == 1 {
                                 let _ = tx_log_events.send(BleEvent::Log(
@@ -349,7 +365,7 @@ mod platform {
 
         let write_controller = controller.clone();
         let write_saw_client = saw_client.clone();
-        rx.WriteRequested(&TypedEventHandler::<GattLocalCharacteristic, GattWriteRequestedEventArgs>::new(
+        let write_id = rx.WriteRequested(&TypedEventHandler::<GattLocalCharacteristic, GattWriteRequestedEventArgs>::new(
             move |_sender, args| {
                 write_saw_client.store(true, std::sync::atomic::Ordering::Relaxed);
                 let args = args.as_ref().expect("write args");
@@ -369,9 +385,9 @@ mod platform {
             },
         ))?;
 
-        let sub_controller = controller.clone();
+        let sub_controller = Arc::downgrade(&controller);
         let sub_saw_client = saw_client.clone();
-        tx.SubscribedClientsChanged(&TypedEventHandler::<GattLocalCharacteristic, windows::core::IInspectable>::new(
+        let sub_id = tx.SubscribedClientsChanged(&TypedEventHandler::<GattLocalCharacteristic, windows::core::IInspectable>::new(
             move |sender, _args| {
                 let count = sender
                     .as_ref()
@@ -380,8 +396,8 @@ mod platform {
                 if count > 0 {
                     sub_saw_client.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
-                if count == 0 {
-                    sub_controller.lock().unwrap().on_disconnect();
+                if count == 0 && let Some(controller) = sub_controller.upgrade() {
+                    controller.lock().unwrap().on_disconnect();
                 }
                 Ok(())
             },
@@ -391,10 +407,9 @@ mod platform {
         adv_params.SetIsConnectable(true)?;
         adv_params.SetIsDiscoverable(true)?;
         provider.StartAdvertisingWithParameters(&adv_params)?;
-        log("[ble] GATT service provider advertising started".into());
+        let mut previous = None;
 
-        let _publisher = start_name_publisher(&log, &ble_name);
-        log(format!("[ble] READY: advertising as {ble_name} (Windows may show the PC name instead)"));
+        let publisher = start_name_publisher(&log, &ble_name);
         // Advertise until stopped (BlePairing::stop, called when a
         // new pairing starts) or until provisioning finished a few
         // seconds ago (the success statuses need time to flush).
@@ -407,8 +422,29 @@ mod platform {
         loop {
             std::thread::park_timeout(std::time::Duration::from_millis(200));
             if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                log("[ble] pairing stopped; advertising ended".into());
-                return Ok(());
+                break;
+            }
+            let state = provider.AdvertisementStatus()?;
+            if previous != Some(state) {
+                previous = Some(state);
+                let message = match state {
+                    Adv::Started => format!("Pairing as {ble_name} for up to 10 minutes. In Muse, choose Settings, Devices, Add Device. Windows may show the PC name."),
+                    Adv::StartedWithoutAllAdvertisementData => format!("Windows omitted some Bluetooth discovery data. Look for {ble_name} or the PC name in Muse."),
+                    Adv::Aborted | Adv::Stopped => {
+                        let _ = events.send(BleEvent::Failed("Windows stopped Bluetooth advertising. Check Bluetooth and choose Pair again.".into()));
+                        break;
+                    }
+                    _ => "Waiting for Windows to start Bluetooth advertising.".into(),
+                };
+                let _ = events.send(BleEvent::Status(message));
+            }
+            if state == Adv::Created && run_started.elapsed().as_secs() >= 15 {
+                let _ = events.send(BleEvent::Failed("Bluetooth advertising did not start. Check Bluetooth and choose Pair again.".into()));
+                break;
+            }
+            if run_started.elapsed().as_secs() >= 600 && provision_finished.lock().unwrap().is_none() {
+                let _ = events.send(BleEvent::Failed("Pairing expired after 10 minutes. Choose Pair to try again.".into()));
+                break;
             }
             // Diagnosability: a window where the phone never reaches
             // us must not end in silence (Brandon's v0.1.3 retest log
@@ -420,7 +456,7 @@ mod platform {
                 && !saw_client.load(std::sync::atomic::Ordering::Relaxed)
             {
                 no_client_hint_sent = true;
-                log("[ble] no phone connected yet after 2 minutes; still advertising (in the Muse phone app: Settings, Devices, Add Device)".into());
+                let _ = events.send(BleEvent::Status("No phone connected after 2 minutes. Still advertising. In Muse, choose Settings, Devices, Add Device.".into()));
             }
             let finished_long_ago = provision_finished
                 .lock()
@@ -428,9 +464,16 @@ mod platform {
                 .map(|at| at.elapsed() >= std::time::Duration::from_secs(3))
                 .unwrap_or(false);
             if finished_long_ago {
-                log("[ble] provisioning finished; advertising ended".into());
-                return Ok(());
+                break;
             }
         }
+        let _ = rx.RemoveWriteRequested(write_id);
+        let _ = tx.RemoveSubscribedClientsChanged(sub_id);
+        if let Some(publisher) = publisher {
+            let _ = publisher.Stop();
+        }
+        provider.StopAdvertising()?;
+        log("[ble] advertising ended".into());
+        Ok(())
     }
 }
