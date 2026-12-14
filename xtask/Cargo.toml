@@ -1,7 +1,25 @@
 [package]
 name = "xtask"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Build/release tasks for MuseCharm (signing and update checks land with the updater slice)."
+description = "Build/release tasks for MuseCharm: dist-windows packaging, minisign signing and update checks."
 publish = false
+
+[features]
+default = ["update-check"]
+update-check = ["dep:ship-shape", "dep:wxdragon"]
+
+[dependencies]
+shipfitter = { version = "0.2.4", features = ["package"] }
+ship-shape = { version = "0.6", optional = true }
+minisign = "=0.10.0"
+# Unused here: keeps wxdragon's features the same as the app's. ship-shape alone asks for
+# fewer, that build shares target's CMake folder with the app's, and the features it
+# turns off stay off in the CMake cache: the app stops linking. The feature list mirrors
+# the app's exactly, including default-features = false (wx-asserts off, see the app crate).
+wxdragon = { version = "0.9.25", optional = true, default-features = false, features = ["wx-printing", "wx-tango-icons", "wx-extra-image-formats", "wx-regex"] }
+
+[dev-dependencies]
+# The check the updater itself makes on a download.
+minisign-verify = "0.3.0"

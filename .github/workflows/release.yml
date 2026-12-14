@@ -1,0 +1,157 @@
+name: Release (Forgejo)
+
+# The one release path, following BlindRadio's. Dispatch it with a version whose
+# `## <version>` section is already in CHANGELOG.md. The Windows build is
+# Authenticode-unsigned (no certificate here); every asset carries its minisign
+# signature, and the release is published on Forgejo (the source of truth),
+# which is what the in-app updater polls.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, such as 0.1.0"
+        required: true
+        type: string
+      dry_run:
+        description: Build and sign only; publish nothing
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: cloud-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  gate:
+    uses: ./.github/workflows/ci.yml
+
+  windows:
+    name: Windows assets
+    needs: gate
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Check the version matches the changelog
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if (-not (Select-String -Path CHANGELOG.md -Pattern "^## $env:VERSION$" -Quiet)) {
+            throw "no ## $env:VERSION section in CHANGELOG.md"
+          }
+
+      - name: Make sure Inno Setup is available
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") -and
+              -not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build the Windows assets
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+        run: cargo xtask dist-windows
+
+      - name: Upload signed packages
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: MuseCharm-windows
+          path: |
+            target/dist/MuseCharm.zip
+            target/dist/MuseCharm.zip.minisig
+            target/dist/MuseCharm_setup.exe
+            target/dist/MuseCharm_setup.exe.minisig
+
+  publish:
+    name: Verify and publish
+    needs: [gate, windows]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: MuseCharm-windows
+          path: artifacts
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+
+      - name: Verify signatures, checksum, tag and publish on Forgejo
+        env:
+          VERSION: ${{ inputs.version }}
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+        run: |
+          set -euo pipefail
+          names="MuseCharm.zip MuseCharm_setup.exe"
+          for wanted in $names; do
+            minisign -Vm "artifacts/$wanted" -p crates/app/assets/minisign.pub
+          done
+          (cd artifacts && sha256sum $names > SHA256SUMS)
+          cargo xtask sign artifacts/SHA256SUMS
+          python3 - "$VERSION" <<'PY'
+          import os, sys
+          head = f"## {sys.argv[1]}"
+          notes, inside = [], False
+          for line in open("CHANGELOG.md").read().splitlines():
+              if line.startswith("## "):
+                  inside = line.strip() == head
+                  if inside:
+                      continue
+                  if notes:
+                      break
+              if inside:
+                  notes.append(line)
+          notes = "\n".join(notes).strip()
+          if not notes:
+              sys.exit(f"no {head} section in CHANGELOG.md")
+          open(os.path.join(os.environ["RUNNER_TEMP"], "notes.md"), "w").write(notes + "\n")
+          PY
+          tag="v$VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag "$tag"
+          git remote set-url origin "https://x-access-token:$FORGEJO_TOKEN@git.serrebiradio.com/serrebi/musecharm.git"
+          git push origin "$tag"
+          api="https://git.serrebiradio.com/api/v1/repos/serrebi/musecharm"
+          h="Authorization: token $FORGEJO_TOKEN"
+          id="$(jq -n --arg tag "$tag" --arg name "MuseCharm $VERSION" --rawfile body "$RUNNER_TEMP/notes.md" \
+            '{tag_name: $tag, name: $name, body: $body, draft: true}' |
+            curl -sSf --retry 3 --retry-all-errors --retry-delay 5 -H "$h" -H 'Content-Type: application/json' -d @- "$api/releases" | jq -r .id)"
+          for file in artifacts/*; do
+            name="$(basename "$file")"
+            curl -sf -o /dev/null -H "$h" -F "attachment=@$file" \
+              --write-out "$name: %{size_upload} bytes in %{time_total}s (HTTP %{http_code})\n" \
+              "$api/releases/$id/assets?name=$name"
+          done
+          present="$(curl -sf -H "$h" "$api/releases/$id" | jq -r '.assets[].name')"
+          echo "$present"
+          for name in $names SHA256SUMS; do
+            for wanted in "$name" "$name.minisig"; do
+              grep -qx "$wanted" <<<"$present" || { echo "missing: $wanted"; exit 1; }
+            done
+          done
+          curl -sf -o /dev/null -X PATCH -H "$h" -H 'Content-Type: application/json' \
+            -d '{"draft": false, "prerelease": false}' "$api/releases/$id"
+          test "$(curl -sf "$api/releases/latest" | jq -r .tag_name)" = "$tag"

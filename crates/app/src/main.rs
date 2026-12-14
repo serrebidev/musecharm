@@ -21,6 +21,7 @@ mod creds;
 mod live;
 mod net;
 mod settings;
+mod update;
 mod voice;
 
 use std::cell::RefCell;
@@ -49,6 +50,10 @@ const ID_TRAY_CALL: Id = ID_HIGHEST + 104;
 const PTT_CHORD: &str = "Ctrl+Alt+Shift+V";
 const ID_MENU_SETTINGS: Id = ID_HIGHEST + 111;
 const ID_MENU_QUIT: Id = ID_HIGHEST + 112;
+const ID_MENU_UPDATE: Id = ID_HIGHEST + 113;
+const ID_TRAY_UPDATE: Id = ID_HIGHEST + 105;
+/// Delay before the automatic (daily) update check runs after startup.
+const UPDATE_DELAY: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Appends a line to the launch log when MUSECHARM_LOG names a file.
 /// Used as headless launch evidence on DeskNasBox; never logs secrets.
@@ -102,6 +107,8 @@ struct App {
     /// so far), for delta appends.
     reply_text: String,
     reply_open: bool,
+    /// When the daily update check is due this run.
+    update_due: Option<std::time::Instant>,
 }
 
 impl App {
@@ -126,6 +133,15 @@ impl App {
     }
 
     fn poll(&mut self) {
+        if let Some(due) = self.update_due {
+            if std::time::Instant::now() >= due {
+                self.update_due = None;
+                let mut settings = settings::CharmSettings::load();
+                settings.last_update_check = Some(update::now());
+                let _ = settings.save();
+                update::check(&self.ui.frame, ship_shape::ui::CheckTrigger::Automatic);
+            }
+        }
         while let Ok(hotkey) = self.hotkey_events.try_recv() {
             match hotkey {
                 Hotkey::Raise => self.raise_window(),
@@ -401,6 +417,7 @@ fn install_tray(app: &Rc<RefCell<App>>) -> Option<Tray> {
     menu.append(ID_TRAY_SHOW, "Show/Hide", "", ItemKind::Normal);
     menu.append(ID_TRAY_CALL, "Voice call (experimental)", "", ItemKind::Normal);
     menu.append(ID_TRAY_SETTINGS, "Settings...", "", ItemKind::Normal);
+    menu.append(ID_TRAY_UPDATE, "Check for Updates", "", ItemKind::Normal);
     menu.append_separator();
     menu.append(ID_TRAY_QUIT, "Quit", "", ItemKind::Normal);
     let mut menu = menu;
@@ -425,6 +442,7 @@ fn install_tray(app: &Rc<RefCell<App>>) -> Option<Tray> {
             }
             ID_TRAY_CALL => a.borrow_mut().toggle_call(),
             ID_TRAY_SETTINGS => show_settings(&a),
+            ID_TRAY_UPDATE => update::check(&a.borrow().ui.frame, ship_shape::ui::CheckTrigger::Manual),
             ID_TRAY_QUIT => {
                 a.borrow().ui.frame.close(true);
             }
@@ -486,6 +504,8 @@ fn show_settings(app: &Rc<RefCell<App>>) {
         .with_label("Push-to-talk &toggle mode (off = hold to talk)")
         .build();
     ptt.set_value(current.ptt_toggle);
+    let updates = CheckBox::builder(&panel).with_label("Check for &updates automatically (once a day)").build();
+    updates.set_value(current.check_updates);
     let audio_note = StaticText::builder(&panel)
         .with_label("Microphone and speaker: system default devices. There is no voice picker: the voice is Muse's own, chosen in the Muse app. Push-to-talk is Ctrl+Alt+Shift+V (hold, or toggle per the setting above); the voice call is experimental.")
         .build();
@@ -526,6 +546,7 @@ fn show_settings(app: &Rc<RefCell<App>>) {
     sizer.add(&speak, 0, SizerFlag::All, 5);
     sizer.add(&duplex, 0, SizerFlag::All, 5);
     sizer.add(&ptt, 0, SizerFlag::All, 5);
+    sizer.add(&updates, 0, SizerFlag::All, 5);
     sizer.add(&audio_note, 0, SizerFlag::Expand | SizerFlag::All, 5);
     sizer.add(&idle_label, 0, SizerFlag::Left | SizerFlag::Right | SizerFlag::Top, 5);
     sizer.add(&idle_timeout, 0, SizerFlag::Expand | SizerFlag::All, 5);
@@ -562,6 +583,8 @@ fn show_settings(app: &Rc<RefCell<App>>) {
                     .trim()
                     .parse()
                     .unwrap_or(300),
+                check_updates: updates.get_value(),
+                last_update_check: settings::CharmSettings::load().last_update_check,
             };
             match updated.save() {
                 Ok(()) => status_ctrl.set_label("Settings saved."),
@@ -659,12 +682,19 @@ fn main() {
         }
         return;
     }
+    // Headless update check (install verification): the same ship-shape
+    // config and Forgejo lookup as the in-app check, logged, no dialogs.
+    if std::env::args().any(|a| a == "--update-check") {
+        log_line(&format!("update check: {}", update::check_headless()));
+        return;
+    }
     let _ = wxdragon::main(|_| {
         log_line("musecharm closure entered");
         let frame = Frame::builder()
             .with_title(APP_NAME)
             .with_size(Size::new(680, 560))
             .build();
+        ship_shape::ui::bring_to_front_after_update(&frame);
         let status_bar = frame.create_status_bar(1, 0x10131, ID_ANY as i32, "statusBar");
         status_bar.raise();
         let panel = Panel::builder(&frame).build();
@@ -714,6 +744,7 @@ fn main() {
         // Menu bar: File > Settings, Quit.
         let file_menu = Menu::builder().build();
         file_menu.append(ID_MENU_SETTINGS, "Se&ttings...", "", ItemKind::Normal);
+        file_menu.append(ID_MENU_UPDATE, "Check for &Updates", "", ItemKind::Normal);
         file_menu.append_separator();
         file_menu.append(ID_MENU_QUIT, "&Quit", "", ItemKind::Normal);
         let mut bar = MenuBar::builder();
@@ -760,6 +791,14 @@ fn main() {
             call_active: false,
             reply_text: String::new(),
             reply_open: false,
+            update_due: {
+                let s = settings::CharmSettings::load();
+                if s.check_updates && update::daily_check_due(s.last_update_check, update::now()) {
+                    Some(std::time::Instant::now() + UPDATE_DELAY)
+                } else {
+                    None
+                }
+            },
         }));
 
         log_line("musecharm controls built");
@@ -790,6 +829,7 @@ fn main() {
             let a = app.clone();
             frame.on_menu(move |e| match e.get_id() {
                 ID_MENU_SETTINGS => show_settings(&a),
+                ID_MENU_UPDATE => update::check(&a.borrow().ui.frame, ship_shape::ui::CheckTrigger::Manual),
                 ID_MENU_QUIT => a.borrow().ui.frame.close(true),
                 _ => {}
             });

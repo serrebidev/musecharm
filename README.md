@@ -40,9 +40,26 @@ in-test fake VM only (see `crates/session/tests/live_loopback.rs`).
   `chat_events.rs` (the `/chat/subscribe` event model from
   `muse_turn.py`) and `voice.rs` (the realtime call protocol from
   `voice_call.py`).
-- `xtask`: release tasks. `cargo xtask sign` / `update-check`
-  (ship-shape + minisign, like BlindRadio/BlindFB) land with the updater
-  slice.
+- `xtask`: release tasks, like BlindRadio's: `dist-windows` (release
+  build, portable zip with flat entries, Inno Setup installer from
+  `installer/musecharm.iss.in`, minisign signing), `sign`,
+  `update-check`, `minisign-key` and `version`.
+
+## Updates
+
+ship-shape against this repo's Forgejo releases
+(`https://git.serrebiradio.com/api/v1`, repo `serrebi/musecharm`),
+verified with minisign before install and fail-closed. The public key
+is `crates/app/assets/minisign.pub`, compiled in by `build.rs`; the
+secret half lives outside git (the SigningThings key file on
+DeskNasBox, and the `MINISIGN_KEY` CI secret) and signs every release
+asset via `MINISIGN_KEY`. The app checks automatically once a day on
+startup (Settings can turn it off) and manually via File, Check for
+Updates. Release assets: `MuseCharm.zip` and `MuseCharm_setup.exe`,
+each with a `.minisig`, plus `SHA256SUMS` and its `.minisig`. CI:
+`.github/workflows/ci.yml` (tests + clippy on windows-latest) and
+`release.yml` (workflow_dispatch: gate, build, verify, tag, publish on
+Forgejo).
 
 ## Pairing code
 

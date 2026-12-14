@@ -5,6 +5,11 @@ members = ["crates/session", "crates/app", "xtask"]
 [workspace.package]
 edition = "2024"
 license = "Apache-2.0"
+version = "0.1.0"
+
+# Forgejo releases: upstream ship-shape only speaks api.github.com. Drop when upstream takes it.
+[patch.crates-io]
+ship-shape = { git = "https://git.serrebiradio.com/serrebi/ship-shape", rev = "a02488d9df6a824675d77855bfe193703872c2ee" }
 
 [profile.release]
 lto = "thin"

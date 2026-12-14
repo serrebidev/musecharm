@@ -1,6 +1,6 @@
 [package]
 name = "musecharm"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Muse Charm for Windows (app crate): wxWidgets UI, tray, global hotkey, BLE pairing, DPAPI credential storage."
@@ -17,6 +17,7 @@ tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"] }
 ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
 # Native Windows audio: mic capture and playback via WASAPI (cpal),
 # MP3 decode for TTS replies via symphonia (pure Rust).
+ship-shape = "0.6"
 cpal = "0.15"
 symphonia = { version = "0.5", default-features = false, features = ["mp3"] }
 # Like BlindRadio: default-features off so wx-asserts stays out of release

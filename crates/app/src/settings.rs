@@ -34,6 +34,14 @@ pub struct CharmSettings {
     /// Realtime voice call overall timeout, seconds (SDK default 300).
     #[serde(default = "default_overall_timeout")]
     pub voice_overall_timeout_s: u64,
+    /// Automatic update check on startup, at most once a day (like
+    /// BlindFB). Default on.
+    #[serde(default = "default_true")]
+    pub check_updates: bool,
+    /// When the last automatic update check ran, Unix seconds. None =
+    /// never checked, so the first run checks.
+    #[serde(default)]
+    pub last_update_check: Option<u64>,
     // Mic/speaker device choice: stub. The voice slice adds device
     // pickers backed by the local audio stack; until then the system
     // default devices are used. No voice picker is ever added: the SDK
@@ -62,6 +70,8 @@ impl Default for CharmSettings {
             ptt_toggle: false,
             voice_idle_timeout_s: default_idle_timeout(),
             voice_overall_timeout_s: default_overall_timeout(),
+            check_updates: true,
+            last_update_check: None,
         }
     }
 }
@@ -118,6 +128,8 @@ mod tests {
         assert!(!s.ptt_toggle, "hold-to-talk by default");
         assert_eq!(s.voice_idle_timeout_s, 45, "SDK idle timeout default");
         assert_eq!(s.voice_overall_timeout_s, 300, "SDK overall timeout default");
+        assert!(s.check_updates, "automatic update check on by default");
+        assert_eq!(s.last_update_check, None, "never checked yet");
     }
 
     #[test]
@@ -130,6 +142,8 @@ mod tests {
             ptt_toggle: true,
             voice_idle_timeout_s: 30,
             voice_overall_timeout_s: 120,
+            check_updates: false,
+            last_update_check: Some(1_700_000_000),
         };
         let text = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<CharmSettings>(&text).unwrap(), s);

@@ -1,6 +1,6 @@
 [package]
 name = "musecharm-session"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Muse VM session protocol for MuseCharm: Noise XX, gadget link control framing, token proof and session seal. Pure protocol, no UI, no transport I/O."
