@@ -6,8 +6,11 @@ BlindRadio's conventions. All on Windows: no Linux sidecar, no WSL
 engine, no VPS in the loop; the only external party is the Muse service
 itself.
 
-Status: foundation slice. The protocol crate is built and vector-tested;
-the UI, voice and updater are later slices.
+Status: foundation + app slices. The protocol crate is built and
+vector-tested; the wx app (main window, tray, hotkey, Settings with
+SDK token entry and BLE pairing, DPAPI credential storage) is built.
+Voice and the updater are later slices; the live VM session transport
+lands once pairing yields a device token.
 
 ## Layout
 
@@ -32,24 +35,31 @@ the UI, voice and updater are later slices.
 
 The BLE pairing v5 implementation proven in the DeskNasBox spike
 (`C:\Users\build\musecharm-spike`: pairing crypto verified against the
-SDK's `link_pairing_v5.json`, WinRT GATT server) lands in a `pairing`
-module of the session crate (Windows-only parts in the app crate) once
-the live phone pairing test passes. The spike is the source; do not
-rewrite it from scratch.
+SDK's `link_pairing_v5.json`, WinRT GATT server) now lives in the
+session crate as `pairing` + `ble_framing` + `ble_setup` (moved from
+the spike; its vector test moved with it). The Windows-only WinRT GATT
+server that carries it is `crates/app/src/ble.rs`. One deliberate
+change from the spike: a valid `provision_v2` hands the credentials to
+the app, which stores them with DPAPI (`crates/app/src/creds.rs`)
+instead of dropping them, and `device_info` advertises the token-only
+mode (`wifi: "none"`).
 
 ## Scope
 
 The link layer registers only `device.health` (plus `device.guide` when
 a guide is set). The SDK's `system.run`, `file.read` and `file.write`
 commands are refused at register-build time
-(`crates/session/src/link.rs`).
+(`crates/session/src/link.rs`). Planned for a later slice
+(`docs/features.md`): `charm.notify`, one text parameter, shows/speaks
+a notification and never steals focus. Not registered yet.
 
 ## Credentials
 
 Device tokens arrive only through BLE pairing (provision_v2) and are
-stored with DPAPI / Windows Credential Manager by the app. The SDK token
-is entered by Brandon in the app at pairing time. No token is ever
-committed, logged or printed.
+stored DPAPI-encrypted by the app. The SDK token is entered once by
+Brandon in the app's Settings dialog and likewise stored DPAPI-
+encrypted by the app; there is no token file to place anywhere. No
+token is ever committed, logged or printed.
 
 ## Build and test
 

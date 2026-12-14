@@ -3,7 +3,28 @@ name = "musecharm"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Muse Charm for Windows (app crate; UI lands in a later slice)."
+description = "Muse Charm for Windows (app crate): wxWidgets UI, tray, global hotkey, BLE pairing, DPAPI credential storage."
 
 [dependencies]
 musecharm-session = { path = "../session" }
+pollster = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Like BlindRadio: default-features off so wx-asserts stays out of release
+# builds (a failed wx internal check would otherwise become a modal
+# dialog for the end user); every other default we need is re-enabled.
+wxdragon = { version = "0.9.25", default-features = false, features = ["wx-printing", "wx-tango-icons", "wx-extra-image-formats", "wx-regex"] }
+wx-utils = { version = "0.5.3", features = ["shortcuts", "global-hotkeys"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_Advertisement",
+    "Devices_Bluetooth_GenericAttributeProfile",
+    "Devices_Radios",
+    "Foundation",
+    "Foundation_Collections",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+] }
