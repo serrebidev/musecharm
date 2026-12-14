@@ -126,11 +126,11 @@ pub fn dispatch_invoke<H: CommandHandler>(handler: &mut H, device: &DeviceDescri
         let result = serde_json::json!({"ok": false, "error": "command not available on this device"});
         return invoke.result_message(&result);
     }
-    if invoke.command == "device.guide" {
-        if let Some(_guide) = &device.guide {
-            let result = serde_json::json!({"ok": true, "payload": crate::link::guide_payload()});
-            return invoke.result_message(&result);
-        }
+    if invoke.command == "device.guide"
+        && let Some(_guide) = &device.guide
+    {
+        let result = serde_json::json!({"ok": true, "payload": crate::link::guide_payload()});
+        return invoke.result_message(&result);
     }
     if !device.commands.contains_key(&invoke.command) {
         let result = serde_json::json!({"ok": false, "error": "unknown command"});

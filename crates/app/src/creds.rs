@@ -120,10 +120,10 @@ mod identity_tests {
 pub fn read_identity_mac() -> Option<String> {
     #[cfg(windows)]
     {
-        if let Some(path) = identity_path() {
-            if let Some(mac) = read_mac(&path) {
-                return Some(mac);
-            }
+        if let Some(path) = identity_path()
+            && let Some(mac) = read_mac(&path)
+        {
+            return Some(mac);
         }
     }
     legacy_identity_path().and_then(|path| read_mac(&path))

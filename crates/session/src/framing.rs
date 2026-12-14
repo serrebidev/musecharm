@@ -90,7 +90,7 @@ pub fn encode_noise_frames(data: &[u8], chunk_id: i64) -> Result<Vec<Vec<u8>>> {
     let total_chunks = if data.is_empty() {
         1
     } else {
-        (data.len() + MAX_CHUNK_PAYLOAD - 1) / MAX_CHUNK_PAYLOAD
+        data.len().div_ceil(MAX_CHUNK_PAYLOAD)
     };
     if total_chunks > MAX_TOTAL_CHUNKS as usize {
         return Err(ProtoError(format!(

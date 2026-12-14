@@ -117,7 +117,7 @@ pub fn string_field(field_number: u32, value: &str) -> Vec<u8> {
 pub fn read_delimited(data: &[u8], offset: usize) -> Result<(&[u8], usize)> {
     let (len, pos) = read_varint(data, offset)?;
     let len = len as usize;
-    if pos.checked_add(len).map_or(true, |end| end > data.len()) {
+    if pos.checked_add(len).is_none_or(|end| end > data.len()) {
         return Err(err("truncated delimited field"));
     }
     Ok((&data[pos..pos + len], pos + len))

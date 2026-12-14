@@ -120,10 +120,10 @@ pub fn parse_fetch_vms(data: &Value) -> Vec<VmInfo> {
 /// The VM to connect to (`service.select_vm`): the preferred id when it
 /// is still listed, else the account default, else the first.
 pub fn select_vm<'a>(vms: &'a [VmInfo], preferred_vm_id: Option<&str>) -> Option<&'a VmInfo> {
-    if let Some(preferred) = preferred_vm_id.filter(|p| !p.is_empty()) {
-        if let Some(vm) = vms.iter().find(|vm| vm_session_id(vm) == preferred) {
-            return Some(vm);
-        }
+    if let Some(preferred) = preferred_vm_id.filter(|p| !p.is_empty())
+        && let Some(vm) = vms.iter().find(|vm| vm_session_id(vm) == preferred)
+    {
+        return Some(vm);
     }
     vms.iter().find(|vm| vm.is_default).or_else(|| vms.first())
 }

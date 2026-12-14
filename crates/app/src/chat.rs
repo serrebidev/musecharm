@@ -60,10 +60,6 @@ impl ChatService {
         }
     }
 
-    pub fn is_connected(&self) -> bool {
-        self.connected
-    }
-
     /// The connection status line for the main window. Never claims a
     /// connection that does not exist.
     pub fn status_text(&self) -> String {
@@ -102,7 +98,7 @@ mod tests {
         let mut chat = ChatService::new(false);
         assert_eq!(chat.send("hello"), Err(SendError::NotPaired));
         assert!(chat.status_text().starts_with("Not paired"));
-        assert!(!chat.is_connected());
+        assert!(!chat.connected);
     }
 
     #[test]
@@ -116,7 +112,7 @@ mod tests {
     fn connected_status_text() {
         let mut chat = ChatService::new(true);
         chat.connected = true;
-        assert!(chat.is_connected());
+        assert!(chat.connected);
         assert_eq!(chat.status_text(), "Connected to Muse");
     }
 }

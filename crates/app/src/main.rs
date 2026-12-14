@@ -63,10 +63,10 @@ const UPDATE_DELAY: std::time::Duration = std::time::Duration::from_secs(20);
 /// never contains token values: callers log presence, lengths, and
 /// status text only.
 fn default_log_path() -> Option<std::path::PathBuf> {
-    if let Ok(path) = std::env::var("MUSECHARM_LOG") {
-        if !path.is_empty() {
-            return Some(std::path::PathBuf::from(path));
-        }
+    if let Ok(path) = std::env::var("MUSECHARM_LOG")
+        && !path.is_empty()
+    {
+        return Some(std::path::PathBuf::from(path));
     }
     let base = std::env::var_os("LOCALAPPDATA")?;
     Some(
@@ -183,14 +183,14 @@ impl App {
     }
 
     fn poll(&mut self) {
-        if let Some(due) = self.update_due {
-            if std::time::Instant::now() >= due {
-                self.update_due = None;
-                let mut settings = settings::CharmSettings::load();
-                settings.last_update_check = Some(update::now());
-                let _ = settings.save();
-                update::check(&self.ui.frame, ship_shape::ui::CheckTrigger::Automatic);
-            }
+        if let Some(due) = self.update_due
+            && std::time::Instant::now() >= due
+        {
+            self.update_due = None;
+            let mut settings = settings::CharmSettings::load();
+            settings.last_update_check = Some(update::now());
+            let _ = settings.save();
+            update::check(&self.ui.frame, ship_shape::ui::CheckTrigger::Automatic);
         }
         while let Ok(hotkey) = self.hotkey_events.try_recv() {
             match hotkey {

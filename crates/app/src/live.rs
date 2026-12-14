@@ -554,13 +554,12 @@ impl Manager {
 
         // Best-effort history, then the live subscription.
         let settings = CharmSettings::load();
-        if let Ok(reply) = session.chat_history(&mut handler, 50) {
-            if reply.ok() {
-                if let Some(decoded) = reply.json() {
-                    for line in history_lines(&decoded) {
-                        let _ = self.events.send(line);
-                    }
-                }
+        if let Ok(reply) = session.chat_history(&mut handler, 50)
+            && reply.ok()
+            && let Some(decoded) = reply.json()
+        {
+            for line in history_lines(&decoded) {
+                let _ = self.events.send(line);
             }
             // 403 (and any refusal): start empty, per docs/features.md.
         }
@@ -616,10 +615,10 @@ impl Manager {
             }
             // A voice call runs on its own connection/thread; this
             // loop only reaps its handle when the thread reports done.
-            if let Some(call) = &self.call {
-                if call.done.load(Ordering::Relaxed) {
-                    self.call = None;
-                }
+            if let Some(call) = &self.call
+                && call.done.load(Ordering::Relaxed)
+            {
+                self.call = None;
             }
         }
     }

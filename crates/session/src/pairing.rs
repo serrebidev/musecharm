@@ -7,7 +7,7 @@
 //! and moved here unchanged; the vector test below is the spike's.
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Key, Nonce};
+use aes_gcm::{Aes256Gcm, Nonce};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use hkdf::Hkdf;
@@ -23,11 +23,25 @@ pub fn b64url_encode(data: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(data)
 }
 
-pub fn b64url_decode(text: &str) -> Result<Vec<u8>, ()> {
-    if text.is_empty() || text.len() % 4 == 1 {
-        return Err(());
+/// A base64url input was empty, had an impossible length, or was not
+/// valid base64url. Carries no detail: callers map it to their own
+/// protocol error, as they did when this was a unit error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct B64UrlDecodeError;
+
+impl std::fmt::Display for B64UrlDecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("invalid base64url input")
     }
-    URL_SAFE_NO_PAD.decode(text).map_err(|_| ())
+}
+
+impl std::error::Error for B64UrlDecodeError {}
+
+pub fn b64url_decode(text: &str) -> Result<Vec<u8>, B64UrlDecodeError> {
+    if text.is_empty() || text.len() % 4 == 1 {
+        return Err(B64UrlDecodeError);
+    }
+    URL_SAFE_NO_PAD.decode(text).map_err(|_| B64UrlDecodeError)
 }
 
 pub fn random_bytes(n: usize) -> Vec<u8> {
@@ -45,16 +59,30 @@ fn random_secret_key() -> SecretKey {
     }
 }
 
-pub fn build_transcript(
-    device_id: &str,
-    node_id: &str,
-    mac: &str,
-    firmware_version: &str,
-    mobile_pub: &str,
-    device_pub: &str,
-    mobile_nonce: &str,
-    device_nonce: &str,
-) -> String {
+/// The identity and handshake values that make up the pairing v5
+/// transcript, grouped so callers cannot transpose them.
+pub struct TranscriptFields<'a> {
+    pub device_id: &'a str,
+    pub node_id: &'a str,
+    pub mac: &'a str,
+    pub firmware_version: &'a str,
+    pub mobile_pub: &'a str,
+    pub device_pub: &'a str,
+    pub mobile_nonce: &'a str,
+    pub device_nonce: &'a str,
+}
+
+pub fn build_transcript(fields: &TranscriptFields<'_>) -> String {
+    let TranscriptFields {
+        device_id,
+        node_id,
+        mac,
+        firmware_version,
+        mobile_pub,
+        device_pub,
+        mobile_nonce,
+        device_nonce,
+    } = *fields;
     [
         "hatch-link-pairing-v5".to_string(),
         "version=5".to_string(),
@@ -217,23 +245,23 @@ impl PairingSession {
         let peer = PublicKey::from_sec1_bytes(&mobile_pub).map_err(|_| "error_pairing_invalid_hello")?;
         let device_pub = device_key.public_key().to_encoded_point(false);
         let device_pub_bytes = device_pub.as_bytes();
-        let transcript = build_transcript(
-            &self.device_id.clone(),
-            &self.node_id.clone(),
-            &self.mac.clone(),
-            &self.firmware_version.clone(),
-            &b64url_encode(&mobile_pub),
-            &b64url_encode(device_pub_bytes),
-            &b64url_encode(&mobile_nonce),
-            &b64url_encode(&device_nonce),
-        );
+        let transcript = build_transcript(&TranscriptFields {
+            device_id: &self.device_id.clone(),
+            node_id: &self.node_id.clone(),
+            mac: &self.mac.clone(),
+            firmware_version: &self.firmware_version.clone(),
+            mobile_pub: &b64url_encode(&mobile_pub),
+            device_pub: &b64url_encode(device_pub_bytes),
+            mobile_nonce: &b64url_encode(&mobile_nonce),
+            device_nonce: &b64url_encode(&device_nonce),
+        });
         let transcript_hash = Sha256::digest(transcript.as_bytes());
         let shared = p256::ecdh::diffie_hellman(device_key.to_nonzero_scalar(), peer.as_affine());
         let ecdh_secret = shared.raw_secret_bytes();
         let (rx_key, tx_key, session_id) =
             derive_session_keys(ecdh_secret, &mobile_nonce, &device_nonce, &transcript_hash);
-        self.rx = Some(Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&rx_key)));
-        self.tx = Some(Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&tx_key)));
+        self.rx = Some(Aes256Gcm::new_from_slice(&rx_key).expect("32-byte session key"));
+        self.tx = Some(Aes256Gcm::new_from_slice(&tx_key).expect("32-byte session key"));
         self.session_id_b64 = b64url_encode(&session_id);
         self.rx_counter = 0;
         self.tx_counter = 0;
@@ -292,7 +320,7 @@ impl PairingSession {
         let nonce = record_nonce(0, counter);
         let cipher = self.rx.as_ref().unwrap();
         match cipher.decrypt(
-            Nonce::from_slice(&nonce),
+            &Nonce::from(nonce),
             Payload { msg: &sealed, aad: aad.as_bytes() },
         ) {
             Ok(plain) => {
@@ -334,7 +362,7 @@ impl PairingSession {
         let cipher = self.tx.as_ref()?;
         let sealed = cipher
             .encrypt(
-                Nonce::from_slice(&nonce),
+                &Nonce::from(nonce),
                 Payload { msg: plaintext.as_bytes(), aad: aad.as_bytes() },
             )
             .ok()?;
@@ -351,10 +379,10 @@ impl PairingSession {
 
     pub fn encrypt_status(&mut self, status: &str) -> Option<Value> {
         let mut message = json!({"type": "status", "status": status});
-        if status == "pairing_confirmed" {
-            if let Some(token) = &self.sdk_token {
-                message["sdk_token"] = json!(token);
-            }
+        if status == "pairing_confirmed"
+            && let Some(token) = &self.sdk_token
+        {
+            message["sdk_token"] = json!(token);
         }
         let text = serde_json::to_string(&message).unwrap();
         self.encrypt_json(&text)
@@ -426,14 +454,14 @@ mod tests {
         assert_eq!(hex(&rx_key), "2208c6d80caa35cd71a5d89ae5f1bf0856e01def5a5e23c82aba926847631e0c");
         assert_eq!(b64url_encode(&session_id), "9ZhHd6Rbkqedw5ffaHFDBA");
         // Decrypt the vector's client_finished record with mobile_tx key.
-        let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&tx_key));
+        let cipher = Aes256Gcm::new_from_slice(&tx_key).expect("32-byte key");
         let ct = b64url_decode("LO2pD7qlezotlO0Ouabt8DJxV9hOKXgbwZIOrDoxNh-MouF8").unwrap();
         let tag = b64url_decode("WLUUWnL6UoWRaJ5Wd5jXhw").unwrap();
         let mut sealed = ct;
         sealed.extend_from_slice(&tag);
         let plain = cipher
             .decrypt(
-                Nonce::from_slice(&record_nonce(0, 0)),
+                &Nonce::from(record_nonce(0, 0)),
                 Payload {
                     msg: &sealed,
                     aad: record_aad("9ZhHd6Rbkqedw5ffaHFDBA", 0, 0).as_bytes(),

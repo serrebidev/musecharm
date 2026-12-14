@@ -86,12 +86,11 @@ impl CharmSettings {
     pub fn load() -> CharmSettings {
         #[cfg(windows)]
         {
-            if let Some(path) = settings_path() {
-                if let Ok(text) = std::fs::read_to_string(&path) {
-                    if let Ok(s) = serde_json::from_str(&text) {
-                        return s;
-                    }
-                }
+            if let Some(path) = settings_path()
+                && let Ok(text) = std::fs::read_to_string(&path)
+                && let Ok(s) = serde_json::from_str(&text)
+            {
+                return s;
             }
         }
         CharmSettings::default()

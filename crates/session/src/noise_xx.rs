@@ -130,7 +130,7 @@ impl CipherState {
         let cipher = Aes256Gcm::new_from_slice(&key).expect("32-byte key");
         let iv = build_nonce_iv(nonce);
         cipher
-            .encrypt(aes_gcm::Nonce::from_slice(&iv), Payload { msg: plaintext, aad: ad })
+            .encrypt(&aes_gcm::Nonce::from(iv), Payload { msg: plaintext, aad: ad })
             .map_err(|_| {
                 self.poisoned = true;
                 err("CipherState: encrypt failed")
@@ -147,7 +147,7 @@ impl CipherState {
         let cipher = Aes256Gcm::new_from_slice(&key).expect("32-byte key");
         let iv = build_nonce_iv(nonce);
         cipher
-            .decrypt(aes_gcm::Nonce::from_slice(&iv), Payload { msg: ciphertext, aad: ad })
+            .decrypt(&aes_gcm::Nonce::from(iv), Payload { msg: ciphertext, aad: ad })
             .map_err(|_| {
                 self.poisoned = true;
                 err("CipherState: decrypt failed")

@@ -139,7 +139,7 @@ pub fn audio_from_event(event: &Value) -> Result<Option<Vec<u8>>, String> {
     let Some(encoded) = encoded else {
         return Ok(None);
     };
-    if encoded.len() > ((MAX_AUDIO_BYTES + 2) / 3) * 4 {
+    if encoded.len() > MAX_AUDIO_BYTES.div_ceil(3) * 4 {
         return Err("invalid or oversized audio delta".to_string());
     }
     let pcm = base64_decode(encoded).ok_or("invalid audio base64")?;
@@ -156,10 +156,9 @@ pub fn response_id_of(event: &Value) -> Option<String> {
         .get("response")
         .and_then(|r| r.get("id"))
         .and_then(Value::as_str)
+        && !id.is_empty()
     {
-        if !id.is_empty() {
-            return Some(id.to_string());
-        }
+        return Some(id.to_string());
     }
     event
         .get("response_id")
@@ -205,15 +204,15 @@ pub fn confirm_session(
         .filter(|s| !s.trim().is_empty())
         .ok_or("voice readiness is missing session identity")?;
     let thread_id = event.get("thread_id").and_then(Value::as_str);
-    if let Some(expected) = expected_thread.filter(|t| !t.is_empty()) {
-        if thread_id != Some(expected) {
-            return Err("voice thread identity mismatch".to_string());
-        }
+    if let Some(expected) = expected_thread.filter(|t| !t.is_empty())
+        && thread_id != Some(expected)
+    {
+        return Err("voice thread identity mismatch".to_string());
     }
-    if let Some(thread) = thread_id {
-        if thread.trim().is_empty() {
-            return Err("invalid voice thread identity".to_string());
-        }
+    if let Some(thread) = thread_id
+        && thread.trim().is_empty()
+    {
+        return Err("invalid voice thread identity".to_string());
     }
     Ok((session_id.to_string(), thread_id.map(str::to_string)))
 }
@@ -256,8 +255,10 @@ pub fn samples_to_pcm(samples: &[i16]) -> Vec<u8> {
 }
 
 pub fn pcm_to_samples(pcm: &[u8]) -> Vec<i16> {
-    pcm.chunks_exact(2)
-        .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+    pcm.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| i16::from_le_bytes(*pair))
         .collect()
 }
 

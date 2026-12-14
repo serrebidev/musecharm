@@ -10,12 +10,12 @@
 use std::sync::{Arc, Mutex};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Key, Nonce};
+use aes_gcm::{Aes256Gcm, Nonce};
 use musecharm_session::ble_framing::ChunkAssembler;
 use musecharm_session::ble_setup::{ProvisionedCredentials, SetupController};
 use musecharm_session::pairing::{
     b64url_decode, b64url_encode, build_transcript, derive_session_keys, PairingSession,
-    RECORD_LABEL,
+    TranscriptFields, RECORD_LABEL,
 };
 use p256::elliptic_curve::sec1::ToEncodedPoint;
 use p256::SecretKey;
@@ -47,10 +47,10 @@ struct FakePhone {
 impl FakePhone {
     fn encrypt(&mut self, plaintext: &str) -> Value {
         let counter = self.tx_counter;
-        let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&self.tx_key));
+        let cipher = Aes256Gcm::new_from_slice(&self.tx_key).expect("32-byte key");
         let sealed = cipher
             .encrypt(
-                Nonce::from_slice(&nonce_for(0, counter)),
+                &Nonce::from(nonce_for(0, counter)),
                 Payload { msg: plaintext.as_bytes(), aad: aad(&self.session_id_b64, 0, counter).as_bytes() },
             )
             .expect("encrypt");
@@ -77,10 +77,10 @@ impl FakePhone {
                     let tag = b64url_decode(value["tag"].as_str().unwrap()).unwrap();
                     let mut sealed = ct;
                     sealed.extend_from_slice(&tag);
-                    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&self.rx_key));
+                    let cipher = Aes256Gcm::new_from_slice(&self.rx_key).expect("32-byte key");
                     let plain = cipher
                         .decrypt(
-                            Nonce::from_slice(&nonce_for(1, counter)),
+                            &Nonce::from(nonce_for(1, counter)),
                             Payload { msg: &sealed, aad: aad(&self.session_id_b64, 1, counter).as_bytes() },
                         )
                         .expect("decrypt device record");
@@ -157,16 +157,16 @@ fn full_pairing_and_provision_flow_hands_credentials_to_host() {
     // Derive the mobile side of the session exactly as the app does.
     let device_pub = b64url_decode(ready["device_pub"].as_str().unwrap()).unwrap();
     let device_nonce = b64url_decode(ready["device_nonce"].as_str().unwrap()).unwrap();
-    let transcript = build_transcript(
-        "hatch-link:aa:bb:cc:a1:b2:c3",
-        "gadget-a1b2c3",
-        "aa:bb:cc:a1:b2:c3",
-        "0.1.2",
-        &b64url_encode(mobile_pub.as_bytes()),
-        &b64url_encode(&device_pub),
-        &b64url_encode(&mobile_nonce),
-        &b64url_encode(&device_nonce),
-    );
+    let transcript = build_transcript(&TranscriptFields {
+        device_id: "hatch-link:aa:bb:cc:a1:b2:c3",
+        node_id: "gadget-a1b2c3",
+        mac: "aa:bb:cc:a1:b2:c3",
+        firmware_version: "0.1.2",
+        mobile_pub: &b64url_encode(mobile_pub.as_bytes()),
+        device_pub: &b64url_encode(&device_pub),
+        mobile_nonce: &b64url_encode(&mobile_nonce),
+        device_nonce: &b64url_encode(&device_nonce),
+    });
     let transcript_hash = Sha256::digest(transcript.as_bytes());
     assert_eq!(b64url_encode(&transcript_hash), ready["transcript_hash"].as_str().unwrap());
     let peer = p256::PublicKey::from_sec1_bytes(&device_pub).unwrap();

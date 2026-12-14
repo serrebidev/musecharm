@@ -180,7 +180,7 @@ impl FakeVm {
                 let stream = self
                     .streams
                     .entry(stream_id)
-                    .or_insert_with(ServerStream::default);
+                    .or_default();
                 stream.path = req.path.clone();
                 stream.body.extend_from_slice(&req.body);
                 if req.path.starts_with(voice_proto::REALTIME_PATH) {
@@ -223,7 +223,7 @@ impl FakeVm {
                 let stream = self
                     .streams
                     .entry(stream_id)
-                    .or_insert_with(ServerStream::default);
+                    .or_default();
                 stream.body.extend_from_slice(&chunk.data);
                 if chunk.end_body {
                     self.process(stream_id);
@@ -508,10 +508,10 @@ fn live_session_registers_chats_subscribes_and_unpairs() {
                         }
                         ChatEvent::UserMessage { text, .. } => user_messages.push(text),
                         parsed => {
-                            if let Some((_, text, done)) = accumulator.apply(&parsed) {
-                                if done {
-                                    final_text = text;
-                                }
+                            if let Some((_, text, done)) = accumulator.apply(&parsed)
+                                && done
+                            {
+                                final_text = text;
                             }
                         }
                     }

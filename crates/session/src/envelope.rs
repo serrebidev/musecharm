@@ -32,9 +32,10 @@ impl ServiceType {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(i32)]
 pub enum ResetCode {
+    #[default]
     Unspecified = 0,
     Cancelled = 1,
     Timeout = 2,
@@ -92,12 +93,6 @@ pub struct BodyChunk {
 pub struct Reset {
     pub code: ResetCode,
     pub reason: String,
-}
-
-impl Default for ResetCode {
-    fn default() -> Self {
-        Self::Unspecified
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -41,10 +41,10 @@ fn message_id_of(event: &Value) -> String {
         payload.get("id"),
         event.get("message_id"),
     ] {
-        if let Some(id) = candidate.and_then(Value::as_str) {
-            if !id.is_empty() {
-                return id.to_string();
-            }
+        if let Some(id) = candidate.and_then(Value::as_str)
+            && !id.is_empty()
+        {
+            return id.to_string();
         }
     }
     String::new()
@@ -177,10 +177,10 @@ impl ReplyAccumulator {
             _ => return None,
         };
         let entry = self.entry(id);
-        if let Some(delta) = append {
-            if !entry.2 {
-                entry.1.push_str(delta);
-            }
+        if let Some(delta) = append
+            && !entry.2
+        {
+            entry.1.push_str(delta);
         }
         if let Some(final_text) = final_text {
             if !final_text.is_empty() {

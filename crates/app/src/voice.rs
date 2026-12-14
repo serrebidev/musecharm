@@ -385,10 +385,10 @@ fn call_loop(
                     }
                 }
                 "conversation.item.input_audio_transcription.completed" => {
-                    if let Some(text) = event.get("transcript").and_then(Value::as_str) {
-                        if !text.is_empty() {
-                            let _ = events.send(LiveEvent::UserMessage(text.to_string()));
-                        }
+                    if let Some(text) = event.get("transcript").and_then(Value::as_str)
+                        && !text.is_empty()
+                    {
+                        let _ = events.send(LiveEvent::UserMessage(text.to_string()));
                     }
                 }
                 "hatch.voice.turn_started" | "hatch.voice.turn_settled" => {
@@ -402,22 +402,22 @@ fn call_loop(
                 }
                 "response.output_audio_transcript.delta" => {
                     let id = proto::response_id_of(&event);
-                    if fence.accepts(id.as_deref()) {
-                        if let Some(delta) = event.get("delta").and_then(Value::as_str) {
-                            transcript_current.push_str(delta);
-                            let _ = events.send(LiveEvent::AssistantAppend(
-                                transcript_current.clone(),
-                            ));
-                        }
+                    if fence.accepts(id.as_deref())
+                        && let Some(delta) = event.get("delta").and_then(Value::as_str)
+                    {
+                        transcript_current.push_str(delta);
+                        let _ = events.send(LiveEvent::AssistantAppend(
+                            transcript_current.clone(),
+                        ));
                     }
                 }
                 "response.output_audio_transcript.done" => {
                     let id = proto::response_id_of(&event);
-                    if fence.accepts(id.as_deref()) {
-                        if let Some(text) = event.get("transcript").and_then(Value::as_str) {
-                            transcript_current = text.to_string();
-                            let _ = events.send(LiveEvent::AssistantDone(text.to_string()));
-                        }
+                    if fence.accepts(id.as_deref())
+                        && let Some(text) = event.get("transcript").and_then(Value::as_str)
+                    {
+                        transcript_current = text.to_string();
+                        let _ = events.send(LiveEvent::AssistantDone(text.to_string()));
                     }
                 }
                 "response.done" | "response.completed" => {
