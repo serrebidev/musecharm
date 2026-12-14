@@ -1,0 +1,9 @@
+[package]
+name = "musecharm"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Muse Charm for Windows (app crate; UI lands in a later slice)."
+
+[dependencies]
+musecharm-session = { path = "../session" }

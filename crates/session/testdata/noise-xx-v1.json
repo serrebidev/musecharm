@@ -1,0 +1,38 @@
+{
+ "description": "Noise_XX_25519_AESGCM_SHA256 handshake produced by the muse-gadget-sdk Python reference (noise_xx.py) with deterministic keys; private keys are sha256('musecharm noise vector <label>').",
+ "keys": {
+  "initiator ephemeral": {
+   "private": "0262ba6dffcbc817906971380441729bdc28af6eb9b9ce168a5c2252a7da5b93",
+   "public": "cc1b532b395437f6d341d1ef8dc9fde178bf1315439d6cf3ab5ef5da2b8d3007"
+  },
+  "responder ephemeral": {
+   "private": "cee1c200bdb139dd2e11a41cb31b2bf14c1f6b784f901681a2a6be4676c8e6b1",
+   "public": "716bd67aa3b6e73650be7e8f9bc629d18b0b10d733e8b29aa37e419bfa02a811"
+  },
+  "responder static": {
+   "private": "2202f18f4d2b8d77e295655624c07948c2cb0e0054683eab5a254840f53bdba2",
+   "public": "8495a072c819c7824004a276f715eb6975129369b196a3162baf3fd6720faf48"
+  },
+  "initiator static": {
+   "private": "ff5a810a10ae3e2a9651531c58751af60434ae6d58c9ce8aa6b83177017558cf",
+   "public": "5d6760172a6a38606657af31e0a8870949a67cfed4235de5938d9c386fda104f"
+  }
+ },
+ "msg1": "cc1b532b395437f6d341d1ef8dc9fde178bf1315439d6cf3ab5ef5da2b8d3007",
+ "msg2": "716bd67aa3b6e73650be7e8f9bc629d18b0b10d733e8b29aa37e419bfa02a8117d7f69edea740972a401195a256587400620ff30ba659844ad0d39d0f5e125e430e8f87709ac8ac5716f568162973d7867661f481ca22810a754fb67f0da4102cdece36a3fc554a1596faaa393b378d92c88320c1135",
+ "msg3": "13e679530d01de135296fcfe09c46bdd07f0895609a686239f1a2dc6d8b28b7cf739cf0e3e481a08a5624e307f40e79a54bed8158c23f237383cc477f1cc31b3",
+ "msg2_payload": "musecharm-msg2-payload",
+ "handshake_hash": "68038260af41d60c8565bc2806577422686a1e807926db7d2fd87395b52d63cd",
+ "transport": [
+  {
+   "dir": "initiator->responder",
+   "plaintext": "hello from initiator",
+   "ciphertext": "75154b7cac81a125a4813dcb48f9e19f1df06cf152c51f6a4c3abb06f883df5f197e8b0a"
+  },
+  {
+   "dir": "responder->initiator",
+   "plaintext": "hello from responder",
+   "ciphertext": "b94668cde34c0fd68b305f04eb0770c1107cf02eb811890ec27f549a5059802f563e1e3e"
+  }
+ ]
+}
