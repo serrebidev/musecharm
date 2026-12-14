@@ -6,12 +6,11 @@
 //! Gadget service, send `link.register`, then loop: VM `link.invoke` in,
 //! `link.result` out.
 //!
-//! That transport is deliberately NOT implemented in this slice: there is
-//! no device token to connect with until Brandon pairs, and a fake
-//! connection would prove nothing. What exists here is the exact trait the
-//! WebSocket layer must satisfy, the handshake driver over any
-//! message-oriented byte transport, and the command handler contract.
-//! Everything below the trait is pure protocol and unit-tested.
+//! The session built on this boundary lives in [`crate::live`]: the
+//! multiplexed request/stream pump, chat send/subscribe, TTS and the
+//! realtime voice protocol. The WebSocket itself lives in the app
+//! crate; this crate stays transport-free and everything here is pure
+//! protocol, unit-tested and loopback-tested against a fake VM.
 
 use crate::link::{DeviceDescription, Invoke};
 use crate::noise_xx::NoiseXXInitiator;
@@ -27,6 +26,27 @@ pub trait MessageTransport {
     fn send_message(&mut self, message: &[u8]) -> std::result::Result<(), Self::Error>;
     /// Next inbound message, or `Ok(None)` when the peer closed cleanly.
     fn recv_message(&mut self) -> std::result::Result<Option<Vec<u8>>, Self::Error>;
+    /// Bounded wait for one inbound message, for the synchronous live
+    /// session's pump loops. The default implementation cannot time out
+    /// (it blocks in `recv_message`); transports that can (the app's
+    /// WebSocket) override it.
+    fn poll_message(
+        &mut self,
+        _timeout: std::time::Duration,
+    ) -> std::result::Result<Poll, Self::Error> {
+        match self.recv_message()? {
+            Some(message) => Ok(Poll::Message(message)),
+            None => Ok(Poll::Closed),
+        }
+    }
+}
+
+/// The outcome of a bounded inbound wait ([`MessageTransport::poll_message`]).
+#[derive(Debug)]
+pub enum Poll {
+    Message(Vec<u8>),
+    Timeout,
+    Closed,
 }
 
 /// Handles one registered command invocation. Implementations must only
@@ -96,7 +116,22 @@ pub fn build_register_frame(
 
 /// Answers an invoke with a handler, or with the standard error result for
 /// a command that was never registered. Returns the `link.result` value.
+///
+/// Refused at invoke time, whatever the registration says: `system.run`
+/// and every `file.*` command (the scope lock), and any command that was
+/// not registered. `device.guide` is answered from the description's
+/// guide, as in the reference, without reaching the handler.
 pub fn dispatch_invoke<H: CommandHandler>(handler: &mut H, device: &DeviceDescription, invoke: &Invoke) -> Value {
+    if invoke.command == "system.run" || invoke.command.starts_with("file.") {
+        let result = serde_json::json!({"ok": false, "error": "command not available on this device"});
+        return invoke.result_message(&result);
+    }
+    if invoke.command == "device.guide" {
+        if let Some(_guide) = &device.guide {
+            let result = serde_json::json!({"ok": true, "payload": crate::link::guide_payload()});
+            return invoke.result_message(&result);
+        }
+    }
     if !device.commands.contains_key(&invoke.command) {
         let result = serde_json::json!({"ok": false, "error": "unknown command"});
         return invoke.result_message(&result);

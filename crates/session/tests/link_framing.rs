@@ -64,9 +64,14 @@ fn register_is_health_only_and_refuses_out_of_scope_commands() {
     let params = &message["params"];
     assert_eq!(params["device_family"], "gadget");
     assert_eq!(params["node_id"], "gadget-000001");
+    // The closed registration list (docs/features.md): health, guide,
+    // notify - and nothing else, ever.
     let commands = params["commands_v2"].as_object().unwrap();
-    assert_eq!(commands.len(), 1);
+    assert_eq!(commands.len(), 3);
     assert!(commands.contains_key("device.health"));
+    assert!(commands.contains_key("device.guide"));
+    assert!(commands.contains_key("charm.notify"));
+    assert!(commands["charm.notify"]["required"].get("text").is_some());
 
     for forbidden in ["system.run", "file.read", "file.write"] {
         let mut bad = DeviceDescription::new("gadget-000001", "MuseCharm", "0.1.0");

@@ -18,6 +18,35 @@
 struct StoredTokens {
     access_token: String,
     refresh_token: String,
+    /// When this pair was stored (unix seconds): the live session
+    /// rotates the pair at about 3 hours of age, as the reference does.
+    #[serde(default)]
+    stored_unix: u64,
+}
+
+/// The stored device token pair, with its storage time.
+pub struct DeviceTokens {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub stored_unix: u64,
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Deletes the stored device tokens (the device was unpaired, locally
+/// or by the Muse). The SDK token is kept: re-pairing reuses it.
+pub fn clear_device_tokens() {
+    #[cfg(windows)]
+    {
+        if let Some(path) = storage_path() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -95,6 +124,7 @@ pub fn store_device_tokens(access_token: &str, refresh_token: &str) -> Result<()
     let payload = serde_json::to_vec(&StoredTokens {
         access_token: access_token.to_string(),
         refresh_token: refresh_token.to_string(),
+        stored_unix: now_unix(),
     })
     .map_err(|e| e.to_string())?;
     let encrypted = platform::protect(&payload)?;
@@ -111,16 +141,24 @@ pub fn store_device_tokens(_access_token: &str, _refresh_token: &str) -> Result<
     Err("credential storage is Windows-only".to_string())
 }
 
-/// Loads the stored pair, if any. For the future live session; the
-/// caller must not log the returned values.
+/// Loads the stored pair, if any. For the live session; the caller
+/// must not log the returned values.
 #[cfg(windows)]
-#[allow(dead_code)]
-pub fn load_device_tokens() -> Option<(String, String)> {
+pub fn load_device_tokens() -> Option<DeviceTokens> {
     let path = storage_path()?;
     let encrypted = std::fs::read(path).ok()?;
     let payload = platform::unprotect(&encrypted).ok()?;
     let stored: StoredTokens = serde_json::from_slice(&payload).ok()?;
-    Some((stored.access_token, stored.refresh_token))
+    Some(DeviceTokens {
+        access_token: stored.access_token,
+        refresh_token: stored.refresh_token,
+        stored_unix: stored.stored_unix,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn load_device_tokens() -> Option<DeviceTokens> {
+    None
 }
 
 #[cfg(windows)]

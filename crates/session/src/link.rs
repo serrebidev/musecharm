@@ -7,9 +7,10 @@
 //! u32. Chat goes separately as `POST /chat/stream` on the same session.
 //!
 //! Scope rule (deliberate, do not widen): MuseCharm registers only
-//! `device.health` (and `device.guide` if a guide is ever set). The SDK's
+//! `device.health`, `device.guide` and `charm.notify`. The SDK's
 //! `system.run`, `file.read` and `file.write` commands are refused at
-//! register-build time by [`DeviceDescription::register_message`].
+//! register-build time by [`DeviceDescription::register_message`] and
+//! again at invoke time by `client::dispatch_invoke`.
 
 use serde_json::{json, Map, Value};
 
@@ -26,12 +27,60 @@ pub const MAX_CONTROL_MESSAGE_BYTES: usize = 256 * 1024;
 pub const MAX_INBOUND_MESSAGE: usize = 4 * 1024 * 1024;
 
 /// The only link commands MuseCharm will ever register.
-pub const ALLOWED_COMMANDS: [&str; 2] = ["device.health", "device.guide"];
+pub const ALLOWED_COMMANDS: [&str; 3] = ["device.health", "device.guide", "charm.notify"];
+
+/// The usage guide registered under `device.guide` and returned as its
+/// payload, following the SDK's `device_guide.py` (Markdown, at most
+/// 4096 bytes). It teaches Muse when to use `charm.notify` and
+/// `device.health`, per docs/features.md.
+pub const GUIDE: &str = "\
+# MuseCharm (Windows)
+
+MuseCharm is a Windows desktop gadget for this Muse: a chat window with a \
+transcript, push-to-talk voice notes, and an experimental realtime voice call. \
+The user is a screen-reader user; everything Muse says also exists as text \
+in the transcript.
+
+## Controls
+
+- Type in the message box, or hold the push-to-talk hotkey for a voice note.
+- Settings holds the chat target (main chat or a named side chat), the \
+speak-replies toggle, and the half/full duplex choice.
+
+## Commands Muse may invoke here
+
+- `device.health`: this PC's status (uptime, memory, disk, version).
+- `device.guide`: this guide.
+- `charm.notify` (one required text parameter, `text`): show a short \
+message to the user in the transcript and notification area, spoken aloud \
+if speak-replies is on. Use it for reminders and messages the user should \
+see on this device. It never steals focus.
+
+## Limits
+
+MuseCharm registers no system.run and no file commands, ever. It cannot \
+run programs or read or write files on this PC.";
+
+/// The `device.guide` result payload, as in the SDK's
+/// `device_guide.payload()`.
+pub fn guide_payload() -> Value {
+    json!({"format": "markdown", "guide": GUIDE})
+}
+
+/// The `charm.notify` spec in the SDK's commands_v2 shape: one required
+/// text parameter and nothing else.
+pub fn notify_spec() -> Value {
+    json!({
+        "description": "Show a short message to the user on this device (transcript and notification area; spoken if speak-replies is on). Never steals focus.",
+        "required": {"text": {"type": "string", "description": "The message to show the user."}},
+        "optional": {}
+    })
+}
 
 pub fn allowed_command_names() -> Vec<&'static str> {
-    // device.guide is only registered when a guide text is set; the health
-    // command is the standing registration.
-    vec!["device.health"]
+    // device.guide is only registered when a guide text is set; health
+    // and notify are the standing registrations.
+    vec!["device.health", "charm.notify"]
 }
 
 /// Encode one control message: compact JSON with an LE-u32 length prefix.
@@ -130,7 +179,9 @@ impl std::fmt::Display for RegisterError {
 impl std::error::Error for RegisterError {}
 
 impl DeviceDescription {
-    /// A description with only the standing `device.health` command.
+    /// A description with the standing commands: `device.health` and
+    /// `charm.notify`, plus the MuseCharm guide (so `device.guide` is
+    /// registered too). Platform in the register params is "windows".
     pub fn new(node_id: impl Into<String>, display_name: impl Into<String>, version: impl Into<String>) -> Self {
         let mut commands = Map::new();
         commands.insert(
@@ -141,6 +192,7 @@ impl DeviceDescription {
                 "optional": {}
             }),
         );
+        commands.insert("charm.notify".to_string(), notify_spec());
         Self {
             node_id: node_id.into(),
             display_name: display_name.into(),
@@ -148,7 +200,7 @@ impl DeviceDescription {
             commands,
             model_id: "muse-charm-windows".to_string(),
             model_name: "Windows gadget".to_string(),
-            guide: None,
+            guide: Some(GUIDE.to_string()),
         }
     }
 

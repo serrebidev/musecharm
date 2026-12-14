@@ -15,25 +15,31 @@
 //!   `pairing.py` / `ble_framing.py` / `ble_setup.py` and proven first in
 //!   the DeskNasBox spike. The WinRT GATT server that carries it lives in
 //!   the app crate (Windows-only); everything here is transport-agnostic.
-//! - [`client`]: the transport boundary trait and handshake driver. The
-//!   live WebSocket implementation lands once a device token exists
-//!   (after pairing); nothing here fakes a connection.
+//! - [`client`]: the transport boundary trait and handshake driver.
+//! - [`live`]: the live session itself (VM lookup and token rotation
+//!   shapes, the multiplexed request/stream pump, chat send/subscribe,
+//!   TTS fetch), plus [`chat_events`] (subscription event model) and
+//!   [`voice`] (realtime call protocol). The app's WebSocket backs the
+//!   boundary trait; the loopback tests drive the whole stack against
+//!   an in-test fake VM.
 //!
-//! Scope: the link layer registers only `device.health` (plus
-//! `device.guide` when a guide is set). `system.run`, `file.read` and
-//! `file.write` are refused by construction. Planned for a later slice
-//! (docs/features.md): `charm.notify`, one text parameter, shows/speaks
-//! a notification and never steals focus; it is NOT registered yet.
+//! Scope: the link layer registers only `device.health`, `device.guide`
+//! and `charm.notify` (one text parameter; shows/speaks a notification,
+//! never steals focus). `system.run`, `file.read` and `file.write` are
+//! refused at register and invoke time.
 
 pub mod ble_framing;
 pub mod ble_setup;
+pub mod chat_events;
 pub mod client;
 pub mod envelope;
 pub mod framing;
 pub mod link;
+pub mod live;
 pub mod noise_xx;
 pub mod pairing;
 pub mod proto;
 pub mod seal;
 pub mod token_proof;
 pub mod transport;
+pub mod voice;

@@ -9,7 +9,7 @@
 
 use crate::envelope::*;
 use crate::framing::{encode_noise_frames, NoiseFrameDecoder};
-use crate::noise_xx::{CipherState, NoiseError, Result};
+use crate::noise_xx::{CipherState, NoiseError};
 use crate::proto::ProtoError;
 
 pub const EMPTY_AD: &[u8] = b"";

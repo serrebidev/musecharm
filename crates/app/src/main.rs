@@ -8,16 +8,20 @@
 //! raises the window; and a Settings dialog holding the SDK token entry
 //! (password-style) and the Pair button that starts BLE pairing.
 //!
-//! Nothing here fakes a connection: until pairing stores device tokens
-//! and the live session transport lands, chat sends report the exact
-//! state (see `chat.rs`). All on Windows: no WSL, no sidecar.
+//! The live session (see `live.rs`) connects once pairing has stored
+//! device tokens; until then chat sends report the exact state (see
+//! `chat.rs`). All on Windows: no WSL, no sidecar.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio;
 mod ble;
 mod chat;
 mod creds;
+mod live;
+mod net;
 mod settings;
+mod voice;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -31,6 +35,7 @@ use wxdragon::widgets::taskbar_icon::TaskBarIcon;
 
 use ble::BleEvent;
 use chat::ChatService;
+use live::{LiveCommand, LiveEvent};
 
 const APP_NAME: &str = "MuseCharm";
 const ICON_SVG: &[u8] = include_bytes!("../assets/musecharm.svg");
@@ -40,6 +45,8 @@ const POLL_MS: i32 = 200;
 const ID_TRAY_SHOW: Id = ID_HIGHEST + 101;
 const ID_TRAY_SETTINGS: Id = ID_HIGHEST + 102;
 const ID_TRAY_QUIT: Id = ID_HIGHEST + 103;
+const ID_TRAY_CALL: Id = ID_HIGHEST + 104;
+const PTT_CHORD: &str = "Ctrl+Alt+Shift+V";
 const ID_MENU_SETTINGS: Id = ID_HIGHEST + 111;
 const ID_MENU_QUIT: Id = ID_HIGHEST + 112;
 
@@ -68,16 +75,33 @@ struct Tray {
     icon: TaskBarIcon,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hotkey {
+    Raise,
+    Ptt,
+}
+
 struct App {
     ui: Ui,
     chat: ChatService,
     ble_events: Receiver<BleEvent>,
     ble_sender: Sender<BleEvent>,
-    hotkey_events: Receiver<()>,
+    hotkey_events: Receiver<Hotkey>,
     _hotkeys: Option<wx_utils::global_hotkeys::GlobalHotkeys>,
     ble: Option<ble::BlePairing>,
     settings_status: Option<StaticText>,
     settings_pair_output: Option<TextCtrl>,
+    live_events: Receiver<LiveEvent>,
+    live_sender: Sender<LiveEvent>,
+    recorder: Option<audio::Recorder>,
+    /// Push-to-talk started by the hotkey in hold mode: stop when the
+    /// chord is released.
+    ptt_hold: bool,
+    call_active: bool,
+    /// The reply currently streaming into the transcript (full text
+    /// so far), for delta appends.
+    reply_text: String,
+    reply_open: bool,
 }
 
 impl App {
@@ -102,8 +126,18 @@ impl App {
     }
 
     fn poll(&mut self) {
-        while let Ok(()) = self.hotkey_events.try_recv() {
-            self.raise_window();
+        while let Ok(hotkey) = self.hotkey_events.try_recv() {
+            match hotkey {
+                Hotkey::Raise => self.raise_window(),
+                Hotkey::Ptt => self.ptt_pressed(),
+            }
+        }
+        if self.ptt_hold && !ptt_keys_down() {
+            self.ptt_hold = false;
+            self.stop_recording();
+        }
+        while let Ok(event) = self.live_events.try_recv() {
+            self.on_live_event(event);
         }
         while let Ok(event) = self.ble_events.try_recv() {
             match event {
@@ -115,6 +149,10 @@ impl App {
                 }
                 BleEvent::Provisioned => {
                     self.chat.paired = true;
+                    self.chat.connected = false;
+                    self.chat.shutdown_live();
+                    let handle = live::start(self.live_sender.clone());
+                    self.chat.attach_live(handle);
                     self.refresh_status();
                     self.append_transcript("Pairing complete. Device tokens stored (DPAPI).");
                     if let Some(out) = &self.settings_pair_output {
@@ -137,15 +175,183 @@ impl App {
         }
     }
 
+    fn on_live_event(&mut self, event: LiveEvent) {
+        match event {
+            LiveEvent::Status(text) => {
+                log_line(&format!("live status: {text}"));
+                if text == "Connected to Muse" {
+                    self.chat.connected = true;
+                } else if text.contains("Connecting")
+                    || text.contains("Not paired")
+                    || text.contains("unpaired")
+                    || text.contains("refused")
+                    || text.contains("failed")
+                {
+                    self.chat.connected = false;
+                }
+                self.set_status(&text);
+            }
+            LiveEvent::Paired(paired) => {
+                self.chat.paired = paired;
+                if !paired {
+                    self.chat.connected = false;
+                }
+                self.refresh_status();
+            }
+            LiveEvent::MuseName(name) => {
+                self.ui.frame.set_title(&format!("{APP_NAME} - {name}"));
+            }
+            LiveEvent::UserMessage(text) => {
+                self.append_transcript(&format!("You: {text}"));
+            }
+            LiveEvent::AssistantStart => {
+                if !self.reply_open {
+                    self.reply_open = true;
+                    self.reply_text.clear();
+                    self.ui.transcript.append_text("Muse: ");
+                }
+            }
+            LiveEvent::AssistantAppend(full) => {
+                if !self.reply_open {
+                    self.on_live_event(LiveEvent::AssistantStart);
+                }
+                self.append_reply_delta(&full);
+            }
+            LiveEvent::AssistantDone(full) => {
+                if self.reply_open {
+                    self.append_reply_delta(&full);
+                    self.ui.transcript.append_text("\n");
+                    self.reply_open = false;
+                    self.reply_text.clear();
+                } else if !full.is_empty() {
+                    self.append_transcript(&format!("Muse: {full}"));
+                }
+            }
+            LiveEvent::Activity(text) => {
+                // Activity is a status line, not a transcript entry.
+                self.ui.frame.set_status_text(&text, 0);
+            }
+            LiveEvent::Notify(text) => {
+                // A proactive message: transcript entry only, never a
+                // modal, never focus theft.
+                self.append_transcript(&format!("[Muse] {text}"));
+            }
+            LiveEvent::CallState(text) => {
+                self.append_transcript(&text);
+                self.set_status(&text);
+            }
+            LiveEvent::CallEnded(text) => {
+                self.call_active = false;
+                self.append_transcript(&text);
+                self.refresh_status();
+            }
+            LiveEvent::Error(text) => {
+                self.append_transcript(&format!("[{text}]"));
+            }
+        }
+    }
+
+    /// Appends only the new part of a streaming reply (events carry
+    /// the full text so far).
+    fn append_reply_delta(&mut self, full: &str) {
+        if let Some(delta) = full.strip_prefix(&self.reply_text) {
+            if !delta.is_empty() {
+                self.ui.transcript.append_text(delta);
+            }
+        } else if full != self.reply_text && !full.is_empty() {
+            // The final text replaced the streamed text: show it whole
+            // on its own line rather than garbling the stream.
+            self.ui.transcript.append_text(&format!("\n{full}"));
+        }
+        self.reply_text = full.to_string();
+    }
+
+    fn ptt_pressed(&mut self) {
+        let settings = settings::CharmSettings::load();
+        if self.recorder.is_some() {
+            if settings.ptt_toggle || self.ptt_hold {
+                self.ptt_hold = false;
+                self.stop_recording();
+            }
+            return;
+        }
+        self.start_recording();
+        if !settings.ptt_toggle {
+            self.ptt_hold = true;
+        }
+    }
+
+    fn start_recording(&mut self) {
+        if !self.chat.paired {
+            self.append_transcript("[not paired: open Settings and pair first]");
+            return;
+        }
+        match audio::Recorder::start() {
+            Ok(recorder) => {
+                self.recorder = Some(recorder);
+                self.set_status("Recording a voice note. Release push-to-talk to send.");
+            }
+            Err(e) => self.append_transcript(&format!("[{e}]")),
+        }
+    }
+
+    fn stop_recording(&mut self) {
+        let Some(recorder) = self.recorder.take() else {
+            return;
+        };
+        let samples = recorder.finish();
+        if samples.is_empty() {
+            self.set_status("Voice note was empty; nothing sent.");
+            return;
+        }
+        let wav = audio::wav_encode(&samples, musecharm_session::voice::SAMPLE_RATE);
+        if wav.len() > musecharm_session::live::MAX_VOICE_BYTES {
+            self.append_transcript("[voice note too long (over 2 MiB); not sent]");
+            return;
+        }
+        match self.chat.live_commands() {
+            Some(commands) => {
+                if commands.send(LiveCommand::SendVoiceNote { wav }).is_ok() {
+                    self.set_status("Voice note sent.");
+                } else {
+                    self.append_transcript("[voice note not sent: not connected]");
+                }
+            }
+            None => self.append_transcript("[voice note not sent: not connected]"),
+        }
+    }
+
+    fn toggle_call(&mut self) {
+        let Some(commands) = self.chat.live_commands() else {
+            self.append_transcript("[not connected: voice call unavailable]");
+            return;
+        };
+        if self.call_active {
+            let _ = commands.send(LiveCommand::StopCall);
+            self.call_active = false;
+            self.append_transcript("Voice call ending.");
+        } else {
+            let _ = commands.send(LiveCommand::StartCall);
+            self.call_active = true;
+            self.append_transcript("Voice call (experimental) starting.");
+        }
+    }
+
+    fn stop_speaking(&mut self) {
+        if let Some(commands) = self.chat.live_commands() {
+            let _ = commands.send(LiveCommand::StopSpeaking);
+        }
+    }
+
     fn do_send(&mut self) {
         let text = self.ui.input.get_value().trim().to_string();
         if text.is_empty() {
             return;
         }
         match self.chat.send(&text) {
-            Ok(reply) => {
-                self.append_transcript(&format!("You: {text}"));
-                self.append_transcript(&format!("Muse: {reply}"));
+            Ok(()) => {
+                // Sent and acknowledged by Muse; the message and the
+                // reply arrive over the chat subscription.
                 self.ui.input.clear();
             }
             Err(e) => {
@@ -158,6 +364,22 @@ impl App {
         }
         self.ui.input.set_focus();
     }
+}
+
+/// Whether the whole push-to-talk chord is currently held (Windows
+/// only; off Windows it reports held, and toggle mode still works).
+#[cfg(windows)]
+fn ptt_keys_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    unsafe {
+        let down = |vk: i32| (GetAsyncKeyState(vk) as u16 & 0x8000) != 0;
+        down(0x11) && down(0x12) && down(0x10) && down(0x56) // Ctrl, Alt, Shift, V
+    }
+}
+
+#[cfg(not(windows))]
+fn ptt_keys_down() -> bool {
+    true
 }
 
 /// A label shown as typed: a lone `&` would underline the next letter.
@@ -177,6 +399,7 @@ fn install_tray(app: &Rc<RefCell<App>>) -> Option<Tray> {
         .build();
     let menu = Menu::builder().build();
     menu.append(ID_TRAY_SHOW, "Show/Hide", "", ItemKind::Normal);
+    menu.append(ID_TRAY_CALL, "Voice call (experimental)", "", ItemKind::Normal);
     menu.append(ID_TRAY_SETTINGS, "Settings...", "", ItemKind::Normal);
     menu.append_separator();
     menu.append(ID_TRAY_QUIT, "Quit", "", ItemKind::Normal);
@@ -193,13 +416,14 @@ fn install_tray(app: &Rc<RefCell<App>>) -> Option<Tray> {
         let a = app.clone();
         icon.on_menu(move |e| match e.get_id() {
             ID_TRAY_SHOW => {
-                let mut app = a.borrow_mut();
+                let app = a.borrow_mut();
                 let shown = app.ui.frame.is_shown();
                 app.ui.frame.show(!shown);
                 if !shown {
                     app.ui.frame.raise();
                 }
             }
+            ID_TRAY_CALL => a.borrow_mut().toggle_call(),
             ID_TRAY_SETTINGS => show_settings(&a),
             ID_TRAY_QUIT => {
                 a.borrow().ui.frame.close(true);
@@ -263,8 +487,20 @@ fn show_settings(app: &Rc<RefCell<App>>) {
         .build();
     ptt.set_value(current.ptt_toggle);
     let audio_note = StaticText::builder(&panel)
-        .with_label("Microphone and speaker: system default. Device choice arrives with the voice slice. There is no voice picker: the voice is Muse's own, chosen in the Muse app.")
+        .with_label("Microphone and speaker: system default devices. There is no voice picker: the voice is Muse's own, chosen in the Muse app. Push-to-talk is Ctrl+Alt+Shift+V (hold, or toggle per the setting above); the voice call is experimental.")
         .build();
+    let idle_label = StaticText::builder(&panel)
+        .with_label("Voice call &idle timeout, seconds (default 45):")
+        .build();
+    let idle_timeout = TextCtrl::builder(&panel).build();
+    idle_timeout.set_name("Voice call idle timeout");
+    idle_timeout.set_value(&current.voice_idle_timeout_s.to_string());
+    let overall_label = StaticText::builder(&panel)
+        .with_label("Voice call &overall timeout, seconds (default 300):")
+        .build();
+    let overall_timeout = TextCtrl::builder(&panel).build();
+    overall_timeout.set_name("Voice call overall timeout");
+    overall_timeout.set_value(&current.voice_overall_timeout_s.to_string());
     let save = Button::builder(&panel).with_label("Sa&ve settings").build();
     let status_label = StaticText::builder(&panel).with_label("Pairing &status:").build();
     let pair_status = StaticText::builder(&panel)
@@ -291,6 +527,10 @@ fn show_settings(app: &Rc<RefCell<App>>) {
     sizer.add(&duplex, 0, SizerFlag::All, 5);
     sizer.add(&ptt, 0, SizerFlag::All, 5);
     sizer.add(&audio_note, 0, SizerFlag::Expand | SizerFlag::All, 5);
+    sizer.add(&idle_label, 0, SizerFlag::Left | SizerFlag::Right | SizerFlag::Top, 5);
+    sizer.add(&idle_timeout, 0, SizerFlag::Expand | SizerFlag::All, 5);
+    sizer.add(&overall_label, 0, SizerFlag::Left | SizerFlag::Right | SizerFlag::Top, 5);
+    sizer.add(&overall_timeout, 0, SizerFlag::Expand | SizerFlag::All, 5);
     sizer.add(&save, 0, SizerFlag::All, 5);
     sizer.add(&status_label, 0, SizerFlag::Left | SizerFlag::Right | SizerFlag::Top, 5);
     sizer.add(&pair_status, 0, SizerFlag::Expand | SizerFlag::All, 5);
@@ -312,6 +552,16 @@ fn show_settings(app: &Rc<RefCell<App>>) {
                 speak_replies: speak.get_value(),
                 full_duplex: duplex.get_value(),
                 ptt_toggle: ptt.get_value(),
+                voice_idle_timeout_s: idle_timeout
+                    .get_value()
+                    .trim()
+                    .parse()
+                    .unwrap_or(45),
+                voice_overall_timeout_s: overall_timeout
+                    .get_value()
+                    .trim()
+                    .parse()
+                    .unwrap_or(300),
             };
             match updated.save() {
                 Ok(()) => status_ctrl.set_label("Settings saved."),
@@ -437,6 +687,11 @@ fn main() {
         let send = Button::builder(&panel).with_label("&Send").build();
         send.set_default();
         let settings_button = Button::builder(&panel).with_label("Se&ttings...").build();
+        let voice_note = Button::builder(&panel).with_label("Voice &note").build();
+        let voice_call = Button::builder(&panel)
+            .with_label("Voice &call (experimental)")
+            .build();
+        let stop_speaking = Button::builder(&panel).with_label("Stop spea&king").build();
 
         let sizer = BoxSizer::builder(Orientation::Vertical).build();
         sizer.add(&status_label, 0, SizerFlag::Left | SizerFlag::Right | SizerFlag::Top, 5);
@@ -449,6 +704,11 @@ fn main() {
         row.add(&send, 0, SizerFlag::All, 5);
         row.add(&settings_button, 0, SizerFlag::All, 5);
         sizer.add_sizer(&row, 0, SizerFlag::Expand, 0);
+        let voice_row = BoxSizer::builder(Orientation::Horizontal).build();
+        voice_row.add(&voice_note, 0, SizerFlag::All, 5);
+        voice_row.add(&voice_call, 0, SizerFlag::All, 5);
+        voice_row.add(&stop_speaking, 0, SizerFlag::All, 5);
+        sizer.add_sizer(&voice_row, 0, SizerFlag::Expand, 0);
         panel.set_sizer(sizer, true);
 
         // Menu bar: File > Settings, Quit.
@@ -461,24 +721,31 @@ fn main() {
         frame.set_menu_bar(bar.build());
 
         let (ble_sender, ble_events) = channel::<BleEvent>();
-        let (hotkey_sender, hotkey_events) = channel::<()>();
-        let hotkeys = match wx_utils::shortcuts::KeyChord::parse(HOTKEY_CHORD) {
-            Some(chord) => {
+        let (hotkey_sender, hotkey_events) = channel::<Hotkey>();
+        let hotkeys = match (
+            wx_utils::shortcuts::KeyChord::parse(HOTKEY_CHORD),
+            wx_utils::shortcuts::KeyChord::parse(PTT_CHORD),
+        ) {
+            (Some(raise_chord), Some(ptt_chord)) => {
                 let (handle, _failed) = wx_utils::global_hotkeys::GlobalHotkeys::register(
-                    vec![(chord, ())],
-                    move |_| {
-                        let _ = hotkey_sender.send(());
+                    vec![(raise_chord, Hotkey::Raise), (ptt_chord, Hotkey::Ptt)],
+                    move |hotkey| {
+                        let _ = hotkey_sender.send(hotkey);
                     },
                 );
                 handle
             }
-            None => None,
+            _ => None,
         };
 
         let paired = creds::has_device_tokens();
+        let (live_sender, live_events) = channel::<LiveEvent>();
+        let mut chat = ChatService::new(paired);
+        let live_handle = live::start(live_sender.clone());
+        chat.attach_live(live_handle);
         let app = Rc::new(RefCell::new(App {
             ui: Ui { frame, status, transcript, input, tray: None },
-            chat: ChatService::new(paired),
+            chat,
             ble_events,
             ble_sender,
             hotkey_events,
@@ -486,6 +753,13 @@ fn main() {
             ble: None,
             settings_status: None,
             settings_pair_output: None,
+            live_events,
+            live_sender,
+            recorder: None,
+            ptt_hold: false,
+            call_active: false,
+            reply_text: String::new(),
+            reply_open: false,
         }));
 
         log_line("musecharm controls built");
@@ -498,6 +772,19 @@ fn main() {
             send.on_click(move |_| a.borrow_mut().do_send());
             let a = app.clone();
             input.on_enter_pressed(move |_| a.borrow_mut().do_send());
+            let a = app.clone();
+            voice_note.on_click(move |_| {
+                let mut app = a.borrow_mut();
+                if app.recorder.is_some() {
+                    app.stop_recording();
+                } else {
+                    app.start_recording();
+                }
+            });
+            let a = app.clone();
+            voice_call.on_click(move |_| a.borrow_mut().toggle_call());
+            let a = app.clone();
+            stop_speaking.on_click(move |_| a.borrow_mut().stop_speaking());
             let a = app.clone();
             settings_button.on_click(move |_| show_settings(&a));
             let a = app.clone();

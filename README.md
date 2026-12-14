@@ -6,11 +6,15 @@ BlindRadio's conventions. All on Windows: no Linux sidecar, no WSL
 engine, no VPS in the loop; the only external party is the Muse service
 itself.
 
-Status: foundation + app slices. The protocol crate is built and
-vector-tested; the wx app (main window, tray, hotkey, Settings with
-SDK token entry and BLE pairing, DPAPI credential storage) is built.
-Voice and the updater are later slices; the live VM session transport
-lands once pairing yields a device token.
+Status: foundation, app, and live session + voice slices. The protocol
+crate is built and vector-tested; the wx app (main window, tray,
+hotkeys, Settings with SDK token entry and BLE pairing, DPAPI
+credential storage) is built. The live session connects after pairing:
+VM lookup, Noise session, registration, streaming chat, voice notes,
+TTS playback, and the experimental realtime voice call. The updater
+is a later slice. Nothing has run against a real Muse VM yet: no
+device has been paired, so the live paths are proven against an
+in-test fake VM only (see `crates/session/tests/live_loopback.rs`).
 
 ## Layout
 
@@ -25,8 +29,17 @@ lands once pairing yields a device token.
     the SDK's official vectors, byte-for-byte.
   - `testdata/noise-xx-v1.json`: a Noise XX vector produced by the SDK's
     own Python reference (`noise_xx.py`) with deterministic keys.
-- `crates/app` (`musecharm`): the Windows app. Currently a stub; the
-  wxdragon UI (main window, tray, push-to-talk, settings) lands here.
+- `crates/app` (`musecharm`): the Windows app: wxdragon UI (main
+  window, tray, push-to-talk hotkey Ctrl+Alt+Shift+V, settings), the
+  WinRT BLE pairing server, the live session thread (`live.rs`), the
+  native WASAPI audio layer (`audio.rs`: mic capture, playback, MP3
+  decode), and the realtime voice call driver (`voice.rs`).
+- The session crate also carries the live client: `live.rs` (VM
+  lookup and token-rotation shapes from `muse_api.py`, the
+  multiplexed request/stream pump from `link_client.py`), plus
+  `chat_events.rs` (the `/chat/subscribe` event model from
+  `muse_turn.py`) and `voice.rs` (the realtime call protocol from
+  `voice_call.py`).
 - `xtask`: release tasks. `cargo xtask sign` / `update-check`
   (ship-shape + minisign, like BlindRadio/BlindFB) land with the updater
   slice.
@@ -46,12 +59,12 @@ mode (`wifi: "none"`).
 
 ## Scope
 
-The link layer registers only `device.health` (plus `device.guide` when
-a guide is set). The SDK's `system.run`, `file.read` and `file.write`
-commands are refused at register-build time
-(`crates/session/src/link.rs`). Planned for a later slice
-(`docs/features.md`): `charm.notify`, one text parameter, shows/speaks
-a notification and never steals focus. Not registered yet.
+The link layer registers exactly three commands: `device.health`,
+`device.guide`, and `charm.notify` (one text parameter; shows the
+message in the transcript and notification area, never steals focus).
+The SDK's `system.run`, `file.read` and `file.write` commands are
+refused at register-build time (`crates/session/src/link.rs`) and
+again at invoke time (`client::dispatch_invoke`).
 
 ## Credentials
 

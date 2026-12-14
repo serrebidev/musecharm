@@ -28,6 +28,12 @@ pub struct CharmSettings {
     /// instead of hold-to-talk. Default false = hold.
     #[serde(default)]
     pub ptt_toggle: bool,
+    /// Realtime voice call idle timeout, seconds (SDK default 45).
+    #[serde(default = "default_idle_timeout")]
+    pub voice_idle_timeout_s: u64,
+    /// Realtime voice call overall timeout, seconds (SDK default 300).
+    #[serde(default = "default_overall_timeout")]
+    pub voice_overall_timeout_s: u64,
     // Mic/speaker device choice: stub. The voice slice adds device
     // pickers backed by the local audio stack; until then the system
     // default devices are used. No voice picker is ever added: the SDK
@@ -38,6 +44,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_idle_timeout() -> u64 {
+    45
+}
+
+fn default_overall_timeout() -> u64 {
+    300
+}
+
 impl Default for CharmSettings {
     fn default() -> Self {
         CharmSettings {
@@ -46,6 +60,8 @@ impl Default for CharmSettings {
             speak_replies: true,
             full_duplex: false,
             ptt_toggle: false,
+            voice_idle_timeout_s: default_idle_timeout(),
+            voice_overall_timeout_s: default_overall_timeout(),
         }
     }
 }
@@ -100,6 +116,8 @@ mod tests {
         assert!(s.speak_replies, "speak replies on by default");
         assert!(!s.full_duplex, "half duplex is the SDK default");
         assert!(!s.ptt_toggle, "hold-to-talk by default");
+        assert_eq!(s.voice_idle_timeout_s, 45, "SDK idle timeout default");
+        assert_eq!(s.voice_overall_timeout_s, 300, "SDK overall timeout default");
     }
 
     #[test]
@@ -110,6 +128,8 @@ mod tests {
             speak_replies: false,
             full_duplex: true,
             ptt_toggle: true,
+            voice_idle_timeout_s: 30,
+            voice_overall_timeout_s: 120,
         };
         let text = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<CharmSettings>(&text).unwrap(), s);
