@@ -57,6 +57,7 @@ impl FakePhone {
         self.tx_counter += 1;
         let (ct, tag) = sealed.split_at(sealed.len() - 16);
         json!({
+            "action": "pairing_encrypted",
             "type": "pairing_encrypted",
             "session_id": self.session_id_b64,
             "counter": counter.to_string(),
