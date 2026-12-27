@@ -19,7 +19,7 @@ ureq = { version = "2", default-features = false, features = ["native-tls", "jso
 # MP3 decode for TTS replies via symphonia (pure Rust).
 ship-shape = "0.6"
 cpal = "0.15"
-symphonia = { version = "0.5", default-features = false, features = ["mp3"] }
+symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
 # Like BlindRadio: default-features off so wx-asserts stays out of release
 # builds (a failed wx internal check would otherwise become a modal
 # dialog for the end user); every other default we need is re-enabled.
