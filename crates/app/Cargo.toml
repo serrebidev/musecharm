@@ -32,7 +32,7 @@ wx-utils = { version = "0.5.3", features = ["shortcuts", "global-hotkeys"] }
 shipfitter = { version = "0.2.4", features = ["windows-resources"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Devices_Bluetooth",
     "Devices_Bluetooth_Advertisement",
     "Devices_Bluetooth_GenericAttributeProfile",
