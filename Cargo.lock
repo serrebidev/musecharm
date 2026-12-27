@@ -1440,7 +1440,7 @@ dependencies = [
  "p256",
  "rand_core 0.6.4",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "x25519-dalek",
 ]
 
